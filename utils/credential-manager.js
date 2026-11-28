@@ -415,6 +415,36 @@ class CredentialManager {
     console.log(chalk.green('MiniMax credentials configured successfully!'));
   }
 
+  // Ollama (local, no API key) Setup
+  async setupOllamaCredentials() {
+    console.log(chalk.cyan('\nOllama Setup'));
+    console.log(chalk.gray('Runs text generation on your own machine. Install from https://ollama.com/download, then: ollama pull ' + PROVIDERS.ollama.defaultModel));
+
+    const answers = await inquirer.prompt([
+      {
+        type: 'input',
+        name: 'baseURL',
+        message: 'Ollama OpenAI-compatible base URL:',
+        default: process.env.OLLAMA_BASE_URL || PROVIDERS.ollama.baseURL
+      },
+      {
+        type: 'input',
+        name: 'model',
+        message: 'Model name (as listed by "ollama list"):',
+        default: process.env.OLLAMA_MODEL || PROVIDERS.ollama.defaultModel
+      }
+    ]);
+
+    this.credentials.aiProvider = {
+      provider: 'ollama',
+      baseURL: answers.baseURL.trim(),
+      model: answers.model.trim()
+    };
+
+    await this.saveCredentials();
+    console.log(chalk.green('Ollama configured successfully!'));
+  }
+
   // Azure Speech Services (TTS)
   async setupAzureSpeechCredentials() {
     console.log(chalk.cyan('\n🎙️  Azure Speech Services Setup'));
@@ -586,6 +616,12 @@ class CredentialManager {
       return true;
     }
 
+    // Ollama needs no key; whether its server and model are up is checked
+    // asynchronously by the capability and readiness checks.
+    if (PROVIDERS[this.credentials.aiProvider?.provider]?.local) {
+      return true;
+    }
+
     // Environment-variable based configuration (see utils/ai-text-service.js)
     const envKeys = [...Object.values(PROVIDERS).map(p => p.envKey), 'GEMINI_API_KEY'];
     return envKeys.some(key => process.env[key]);
@@ -599,7 +635,7 @@ class CredentialManager {
     }
 
     if (!this.hasAITextProvider()) {
-      missing.push('an AI provider (OpenAI, Gemini, OpenRouter, Kimi, MiMo, GLM, DeepSeek, or MiniMax)');
+      missing.push('an AI provider (OpenAI, Gemini, OpenRouter, Kimi, MiMo, GLM, DeepSeek, MiniMax, or Ollama)');
     }
 
     return missing;
@@ -711,6 +747,7 @@ class CredentialManager {
           { name: 'GLM (Zhipu AI — GLM-5.3)', value: 'glm' },
           { name: 'DeepSeek (V4.1 Flash)', value: 'deepseek' },
           { name: 'MiniMax (M3.1 Flash)', value: 'minimax' },
+          { name: 'Ollama (local, no API key)', value: 'ollama' },
         ]
       }
     ]);
@@ -724,6 +761,7 @@ class CredentialManager {
       case 'glm': return await this.setupGLMCredentials();
       case 'deepseek': return await this.setupDeepSeekCredentials();
       case 'minimax': return await this.setupMiniMaxCredentials();
+      case 'ollama': return await this.setupOllamaCredentials();
     }
   }
 

@@ -140,7 +140,8 @@ Avoid fabricated statistics, unsupported claims, and fake urgency. List every ex
     try {
       const response = await this.aiTextService.generateText(prompt, {
         maxTokens: 1800,
-        temperature: 0.7
+        temperature: 0.7,
+        json: true
       });
       const parsed = this.parseAIJsonResponse(response);
       const sections = this.normalizeAISections(parsed.sections, strategy);

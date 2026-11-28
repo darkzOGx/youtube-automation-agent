@@ -16,8 +16,21 @@ Pick one in the walkthrough, or set its key in `.env`. The SDK base URL is confi
 | **GLM (Zhipu AI)** | `glm-5.3` (default), `glm-5.3-flash`, `glm-5.3-prime` | [z.ai](https://z.ai) | `GLM_API_KEY` |
 | **DeepSeek** | `deepseek-flash` (default, DeepSeek-V4.1-Flash), `deepseek-v4-pro` | [platform.deepseek.com](https://platform.deepseek.com/api_keys) | `DEEPSEEK_API_KEY` |
 | **MiniMax** | `MiniMax-M3.1-Flash` (default), `MiniMax-M3` | [platform.minimax.io](https://platform.minimax.io/user-center/basic-information/interface-key) | `MINIMAX_TEXT_API_KEY` |
+| **Ollama (local)** | `qwen2.5:7b` (default); any model you have pulled | None, runs on your machine ([ollama.com](https://ollama.com/download)) | `OLLAMA_MODEL`, `OLLAMA_BASE_URL`, `OLLAMA_TIMEOUT_MS` |
 
-Anthropic Claude is available through OpenRouter (`anthropic/claude-fable-5.2`, `anthropic/claude-sonnet-5.5`, `anthropic/claude-opus-5.5`). OpenRouter, Kimi, MiMo, GLM, DeepSeek, and MiniMax cover scripts only. Add a Gemini or OpenAI key for images and narration, or ElevenLabs for narration.
+Anthropic Claude is available through OpenRouter (`anthropic/claude-fable-5.2`, `anthropic/claude-sonnet-5.5`, `anthropic/claude-opus-5.5`). OpenRouter, Kimi, MiMo, GLM, DeepSeek, MiniMax, and Ollama cover scripts only. Add a Gemini or OpenAI key for images and narration, or ElevenLabs for narration.
+
+### Ollama (local, no API key)
+
+1. Run Ollama and pull a model: `ollama pull qwen2.5:7b`. Docker works too: `docker run -d -p 127.0.0.1:11434:11434 -v ollama:/root/.ollama ollama/ollama`.
+2. Pick **Ollama** in `npm run walkthrough` (or `npm run setup`), or set `OLLAMA_MODEL=qwen2.5:7b` in `.env`. `OLLAMA_BASE_URL` defaults to `http://127.0.0.1:11434/v1`.
+3. Check it: the startup capability check and the dashboard's **Production readiness** count Ollama as configured when `GET /api/tags` answers and lists your model.
+
+Notes:
+- The agent uses Ollama's OpenAI-compatible API. Structured steps (strategy, script, SEO, comment analysis) ask Ollama for JSON output, check that the result parses, and retry once with a stricter prompt.
+- CPU-only generation is slow. Each request may take up to `OLLAMA_TIMEOUT_MS` (default `600000`, 10 minutes) before it fails.
+- Script prompts are long. If replies come back cut off or off-topic, give the server a larger context window, for example `OLLAMA_CONTEXT_LENGTH=8192` in the Ollama container's environment.
+- When `OLLAMA_MODEL` is set, it wins over cloud text keys in `.env`, so you can keep a Gemini or OpenAI key for images and narration.
 
 > **MiniMax keys:** Text generation uses `MINIMAX_TEXT_API_KEY`; video generation uses `MINIMAX_API_KEY`. They are separate on purpose so existing Gemini users with a MiniMax H3 video key aren't silently switched to MiniMax text.
 

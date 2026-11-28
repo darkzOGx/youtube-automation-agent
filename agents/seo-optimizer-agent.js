@@ -114,7 +114,8 @@ Keep tags under YouTube's 500 character total guidance. Avoid fabricated statist
     try {
       const response = await this.aiTextService.generateText(prompt, {
         maxTokens: 1400,
-        temperature: 0.6
+        temperature: 0.6,
+        json: true
       });
       const parsed = this.parseAIJsonResponse(response);
       const tags = this.normalizeAITags(parsed.tags, strategy);

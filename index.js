@@ -180,7 +180,16 @@ class YouTubeAutomationAgent {
     const { checkFFmpeg, ffmpegInstallHint } = require('./utils/ffmpeg');
     const creds = this.credentials.credentials || {};
 
-    const hasText = this.credentials.hasAITextProvider();
+    let hasText = this.credentials.hasAITextProvider();
+    let textHint = 'configure an AI provider (npm run credentials:setup)';
+    if (hasText) {
+      const textService = new AITextService(creds);
+      if (textService.isOllama) {
+        const status = await textService.checkOllama();
+        hasText = status.ok;
+        if (!status.ok) textHint = status.message;
+      }
+    }
     const hasGemini = Boolean(creds.gemini?.apiKey || process.env.GEMINI_API_KEY);
     const hasImages = Boolean(creds.openai?.apiKey || process.env.OPENAI_API_KEY || hasGemini);
     const hasTTS = Boolean(
@@ -193,7 +202,7 @@ class YouTubeAutomationAgent {
     const hasUpload = Boolean(creds.youtube && this.credentials.tokens?.youtube);
 
     const capabilities = [
-      { name: 'Script & strategy generation', ok: hasText, hint: 'configure an AI provider (npm run credentials:setup)' },
+      { name: 'Script & strategy generation', ok: hasText, hint: textHint },
       { name: 'Image generation (visuals/thumbnails)', ok: hasImages, hint: 'requires an OpenAI or Gemini API key — otherwise gradient slides are used' },
       { name: 'Voice narration (TTS)', ok: hasTTS, hint: 'configure OpenAI, Gemini, ElevenLabs, or Azure Speech — otherwise videos are silent' },
       { name: 'Video assembly (FFmpeg)', ok: hasFFmpeg, hint: ffmpegInstallHint() },

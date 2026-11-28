@@ -138,6 +138,12 @@ class ProductionReadinessService {
     if (this.probes.text) return this.probes.text();
     const service = new AITextService(this.credentialManager.credentials || {});
     if (!service.isAvailable()) throw new Error('No AI text provider is configured');
+    if (service.isOllama) {
+      // A live CPU generation can take minutes; server + installed model is the readiness bar.
+      const status = await service.checkOllama();
+      if (!status.ok) throw new Error(status.message);
+      return { message: status.message, details: { provider: service.providerName, model: service.model } };
+    }
     // Thinking models use ~100 output tokens on thoughts even for a one-word
     // reply, so the budget must leave room beyond the answer itself.
     const response = await service.generateText('Reply with exactly READY.', { maxTokens: 256, temperature: 0 });
@@ -280,7 +286,7 @@ class ProductionReadinessService {
 
   remediationFor(id) {
     const messages = {
-      text_provider: 'Run npm run walkthrough, verify the selected model, and confirm provider credits or quota.',
+      text_provider: 'Run npm run walkthrough, verify the selected model, and confirm provider credits or quota. For Ollama, start the server and pull the model.',
       image_provider: 'Verify paid image access or rely on the built-in gradient visual fallback.',
       video_provider: 'Configure the selected provider credentials, choose local slideshow, or rerun with the paid video probe enabled.',
       voice_narration: 'Configure OpenAI, Gemini TTS, ElevenLabs with a voice ID, or Azure Speech, then rerun.',

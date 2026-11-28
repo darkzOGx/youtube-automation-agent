@@ -58,7 +58,7 @@ deepseek: {
 },
 ```
 
-Then add a matching entry to `AI_PROVIDER_GUIDE` in `walkthrough.js` and a setup option in `utils/credential-manager.js`, add the provider to [`docs/providers.md`](docs/providers.md), and run `npm test`. The walkthrough test fails if any provider is missing a complete guide.
+Then add a matching entry to `AI_PROVIDER_GUIDE` in `walkthrough.js` and a setup option in `utils/credential-manager.js`, add the provider to [`docs/providers.md`](docs/providers.md), and run `npm test`. The walkthrough test fails if any provider is missing a complete guide. A provider that needs no API key (like the local `ollama` preset) sets `local: true`; see how `AITextService` and `walkthrough.js` handle it.
 
 ### Add a video provider
 

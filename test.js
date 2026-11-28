@@ -45,6 +45,7 @@ class SystemTest {
       { name: 'Publishing Safety', test: () => this.testPublishingSafety() },
       { name: 'Multi-Provider Credential Validation', test: () => this.testCredentialValidation() },
       { name: 'AI Text Service Token Compatibility', test: () => this.testAITextServiceTokenParams() },
+      { name: 'Ollama Local Text Provider', test: () => this.testOllamaProvider() },
       { name: 'Placeholder Scheduling Guard', test: () => this.testPlaceholderSchedulingGuard() },
       { name: 'FFmpeg Resolution', test: () => this.testFFmpegResolution() },
       { name: 'Gemini Media Provider Selection', test: () => this.testGeminiMediaProvider() },
@@ -2707,6 +2708,166 @@ class SystemTest {
     }
 
     this.logger.info('Credential validation test completed successfully');
+  }
+
+  async testOllamaProvider() {
+    const { AITextService, PROVIDERS } = require('./utils/ai-text-service');
+    const { YouTubeAutomationAgent } = require('./index');
+
+    const envKeys = [...Object.values(PROVIDERS).map(p => p.envKey), 'GEMINI_API_KEY', 'AI_MODEL', 'OPENAI_MODEL', 'OLLAMA_BASE_URL', 'OLLAMA_TIMEOUT_MS'];
+    const savedEnv = {};
+    for (const key of envKeys) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+    const originalFetch = global.fetch;
+    const originalGenerateText = AITextService.prototype.generateText;
+    const fetchCalls = [];
+    const mockTags = (models) => {
+      global.fetch = async (url) => {
+        fetchCalls.push(String(url));
+        return { ok: true, status: 200, json: async () => ({ models: models.map(name => ({ name, model: name })) }) };
+      };
+    };
+
+    try {
+      // Existing behaviour is unchanged when Ollama is not configured.
+      process.env.OPENAI_API_KEY = 'sk-test';
+      if (new AITextService({}).providerName !== 'OpenAI') {
+        throw new Error('OPENAI_API_KEY no longer selects OpenAI without OLLAMA_MODEL');
+      }
+
+      // OLLAMA_MODEL opts in, wins over cloud env keys, and needs no API key.
+      process.env.OLLAMA_MODEL = 'qwen2.5:7b';
+      const fromEnv = new AITextService({});
+      if (!fromEnv.isOllama || fromEnv.model !== 'qwen2.5:7b' || fromEnv.baseURL !== 'http://127.0.0.1:11434/v1') {
+        throw new Error('OLLAMA_MODEL did not select Ollama with the default base URL');
+      }
+      if (fromEnv.client.timeout < 10 * 60 * 1000 || fromEnv.client.maxRetries !== 0) {
+        throw new Error('Ollama must default to a >=10 minute timeout without SDK retries');
+      }
+      process.env.OLLAMA_TIMEOUT_MS = '1234';
+      process.env.OLLAMA_BASE_URL = 'http://ollama.local:9999/v1/';
+      const tuned = new AITextService({});
+      if (tuned.client.timeout !== 1234 || tuned.baseURL !== 'http://ollama.local:9999/v1') {
+        throw new Error('OLLAMA_TIMEOUT_MS / OLLAMA_BASE_URL were not applied');
+      }
+      delete process.env.OPENAI_API_KEY;
+      delete process.env.OLLAMA_MODEL;
+      delete process.env.OLLAMA_TIMEOUT_MS;
+      delete process.env.OLLAMA_BASE_URL;
+
+      // Credentials saved by the walkthrough/setup carry no API key.
+      const credentials = { youtube: { client_id: 'x' }, aiProvider: { provider: 'ollama', baseURL: 'http://10.0.0.5:11434/v1', model: 'qwen2.5:7b' } };
+      const manager = new CredentialManager();
+      manager.credentials = credentials;
+      if (manager.getMissingCredentials().length !== 0) {
+        throw new Error('A keyless Ollama configuration was reported as missing an AI provider');
+      }
+      const service = new AITextService(credentials);
+      if (!service.isOllama || service.baseURL !== 'http://10.0.0.5:11434/v1' || service.providerName !== PROVIDERS.ollama.name) {
+        throw new Error('credentials.aiProvider ollama did not initialize the local provider');
+      }
+
+      // Plain text: no JSON format and one request.
+      const calls = [];
+      service.client.chat.completions.create = async (params) => {
+        calls.push(params);
+        return { choices: [{ message: { content: 'plain words' } }] };
+      };
+      if (await service.generateText('hi', { maxTokens: 64 }) !== 'plain words' || calls.length !== 1 || calls[0].response_format || calls[0].max_tokens !== 64) {
+        throw new Error('Plain Ollama generation sent an unexpected request');
+      }
+
+      // JSON: Ollama's JSON mode is requested and valid output returns at once.
+      calls.length = 0;
+      service.client.chat.completions.create = async (params) => {
+        calls.push(params);
+        return { choices: [{ message: { content: '{"title":"ok"}' } }] };
+      };
+      if (await service.generateText('json please', { json: true }) !== '{"title":"ok"}' || calls.length !== 1 || calls[0].response_format?.type !== 'json_object') {
+        throw new Error('Ollama JSON generation did not request JSON mode');
+      }
+
+      // Invalid JSON is retried once with a stricter system prompt.
+      calls.length = 0;
+      service.client.chat.completions.create = async (params) => {
+        calls.push(params);
+        return { choices: [{ message: { content: calls.length === 1 ? 'Sure! {"title": broken' : '{"title":"fixed"}' } }] };
+      };
+      const fixed = await service.generateText('json please', { json: true, temperature: 0.7 });
+      if (fixed !== '{"title":"fixed"}' || calls.length !== 2 || calls[1].messages[0].role !== 'system' || calls[1].temperature > 0.2) {
+        throw new Error('Invalid Ollama JSON was not retried once with a stricter prompt');
+      }
+
+      // Two invalid replies surface a clear error instead of looping.
+      calls.length = 0;
+      service.client.chat.completions.create = async (params) => {
+        calls.push(params);
+        return { choices: [{ message: { content: 'not json' } }] };
+      };
+      let jsonError = '';
+      try { await service.generateText('json please', { json: true }); } catch (error) { jsonError = error.message; }
+      if (calls.length !== 2 || !/invalid JSON twice/.test(jsonError)) {
+        throw new Error('Repeated invalid Ollama JSON must fail after exactly one retry');
+      }
+
+      // Configured = server answers GET /api/tags and lists the model.
+      mockTags(['qwen2.5:7b', 'llama3:latest']);
+      const up = await service.checkOllama();
+      if (!up.ok || fetchCalls[fetchCalls.length - 1] !== 'http://10.0.0.5:11434/api/tags') {
+        throw new Error('checkOllama did not query /api/tags at the server root');
+      }
+      const untagged = new AITextService({ aiProvider: { provider: 'ollama', model: 'llama3' } });
+      if (!(await untagged.checkOllama()).ok) {
+        throw new Error('checkOllama must match an untagged model name against :latest');
+      }
+      mockTags(['llama3:latest']);
+      const missing = await service.checkOllama();
+      if (missing.ok || !/ollama pull qwen2\.5:7b/.test(missing.message)) {
+        throw new Error('A missing Ollama model must fail with a pull hint');
+      }
+      global.fetch = async () => { throw new Error('connect ECONNREFUSED'); };
+      const down = await service.checkOllama();
+      if (down.ok || !/did not respond/.test(down.message)) {
+        throw new Error('An unreachable Ollama server must not count as configured');
+      }
+
+      // Readiness uses the tags check instead of a slow live CPU generation.
+      AITextService.prototype.generateText = async () => { throw new Error('readiness must not generate with Ollama'); };
+      mockTags(['qwen2.5:7b']);
+      const readiness = new ProductionReadinessService({}, { credentials });
+      const probe = await readiness.probeText();
+      if (!/qwen2\.5:7b/.test(probe.message)) throw new Error('Ollama readiness probe did not report the model');
+      mockTags([]);
+      let probeFailed = false;
+      try { await readiness.probeText(); } catch (_error) { probeFailed = true; }
+      if (!probeFailed) throw new Error('Ollama readiness must fail when the model is not installed');
+
+      // Startup capability check reflects the live server state.
+      const agent = new YouTubeAutomationAgent();
+      agent.credentials = manager;
+      mockTags(['qwen2.5:7b']);
+      if (!(await agent.logCapabilitySummary()).hasText) {
+        throw new Error('Capability check did not recognise a running Ollama server');
+      }
+      mockTags([]);
+      if ((await agent.logCapabilitySummary()).hasText) {
+        throw new Error('Capability check counted Ollama without the model installed');
+      }
+    } finally {
+      global.fetch = originalFetch;
+      AITextService.prototype.generateText = originalGenerateText;
+      for (const key of envKeys) {
+        if (savedEnv[key] === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = savedEnv[key];
+        }
+      }
+    }
+
+    this.logger.info('Ollama provider test completed successfully');
   }
 
   async testAITextServiceTokenParams() {

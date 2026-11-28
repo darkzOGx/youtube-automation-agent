@@ -448,7 +448,8 @@ Avoid fabricated claims and unsupported numbers.`;
     try {
       const response = await this.aiTextService.generateText(prompt, {
         maxTokens: 1000,
-        temperature: 0.7
+        temperature: 0.7,
+        json: true
       });
       const parsed = this.parseAIJsonResponse(response);
       const topic = String(parsed.topic || requestedTopic || '').trim();
