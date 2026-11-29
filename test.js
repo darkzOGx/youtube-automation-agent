@@ -1198,6 +1198,11 @@ class SystemTest {
       replies.push(JSON.stringify({ category: 'disaster', blocks: [1, 2, 3, 4, 5, 6, 7].map(id => ({ id, type: 'portrait', sources: ['https://en.wikipedia.org/wiki/Pompeii'],
         props: id % 2 ? { role: 'ruler', name: 'Thomas Bloodworth', title: 'Lord Mayor of London' } : { role: 'ruler', name: 'Charles II', title: 'King of England' } })) }));
       const portraits = (await provider.buildEpisode(samey)).chapters.flatMap(c => c.scenes).filter(s => s.type === 'portrait');
+      replies.push(JSON.stringify({ category: 'disaster', blocks: [1, 2, 3, 4, 5, 6, 7].map(id => id === 1
+        ? { id, type: 'interior', sources: ['https://en.wikipedia.org/wiki/Pompeii'], props: { room: 'home', characters: [] } }
+        : { id, type: 'street', sources: ['https://en.wikipedia.org/wiki/Pompeii'], props: { fire: 0.5, label: 'The Great Fire of London changed the landscape' } }) }));
+      const tidy = (await provider.buildEpisode(samey)).chapters.flatMap(c => c.scenes);
+      expect(!tidy.some(s => s.type === 'interior') && tidy.filter(s => s.props.label).every(s => s.props.label === 'The Great Fire of London changed the'), 'An empty room must be replaced and long labels cut at a word');
       expect(portraits[0]?.props.role === 'elder' && portraits[1]?.props.role === 'ruler', `${JSON.stringify(portraits.map(p => p.props))} A mayor must not wear the ruler crown; a king keeps it`);
 
       // Full render through the mock CLI: manifest paths come back absolute.

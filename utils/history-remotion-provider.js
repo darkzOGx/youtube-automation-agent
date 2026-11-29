@@ -20,7 +20,8 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const CATEGORIES = ['disaster', 'political', 'science', 'archaeology'];
 // One beat = about one spoken sentence (3-4 s), so the picture changes as often as in popular
 // animated history videos (a new picture every ~2 s, measured on a 1.2M-view example).
-const BLOCK_WORDS = 22;
+// 22 words made most beats two sentences (~8 s) and the Great Fire run missed the pacing target.
+const BLOCK_WORDS = 14;
 const MAX_CHAPTERS = 12;
 const MAX_SCENES_PER_CHAPTER = 12;
 
@@ -82,7 +83,7 @@ function fitText(scene) {
     props.name = shortName(props.name, 30);
     if (props.title) props.title = String(props.title).slice(0, 50);
   }
-  if (typeof props.label === 'string') props.label = props.label.slice(0, 40);
+  if (typeof props.label === 'string' && props.label.length > 40) props.label = props.label.slice(0, 41).replace(/\s+\S*$/, '');
 }
 
 // The model picked the city panorama for 8 of 14 beats on the server run. A third street or panorama
@@ -350,6 +351,10 @@ class HistoryRemotionProvider extends VideoProvider {
         if (scene?.type === 'interior' && !fits(scene) && scene.props.characters?.length) {
           note('interior characters did not fit the engine schema; room without characters');
           scene.props.characters = [];
+        }
+        if (scene?.type === 'interior' && !scene.props.characters?.length) {
+          note('interior without characters (nothing moves); replaced');
+          scene = null;
         }
         if (scene && !fits(scene)) {
           note(`${scene.type} scene did not fit the engine schema; replaced`);
