@@ -64,6 +64,33 @@ function fallbackSet(text, index) {
     ? { type: 'panorama', props: { fire, time: fire > 0.4 ? 'night' : 'day' } }
     : { type: 'street', props: { fire, people, time: fire > 0.4 ? 'night' : 'day' } };
 }
+// Engine text limits a 7B model ignores: "Sir Thomas Bloodworth" (21) breaks the 20-character character
+// name and the whole interior scene was replaced. Leading words go first, so it becomes "Thomas Bloodworth".
+function shortName(name, max) {
+  let words = String(name || '').trim().split(/\s+/);
+  while (words.join(' ').length > max && words.length > 1) words = words.slice(1);
+  return words.join(' ').slice(0, max);
+}
+
+function fitText(scene) {
+  const props = scene.props;
+  if (Array.isArray(props.characters)) props.characters = props.characters.map(item => ({ ...item, name: shortName(item?.name, 20) }));
+  if (scene.type === 'portrait') {
+    props.name = shortName(props.name, 30);
+    if (props.title) props.title = String(props.title).slice(0, 50);
+  }
+  if (typeof props.label === 'string') props.label = props.label.slice(0, 40);
+}
+
+// The model picked the city panorama for 8 of 14 beats on the server run. A third street or panorama
+// in a row becomes the other one; both keep the fire and time of day.
+function varied(scene, previous) {
+  if (!['street', 'panorama'].includes(scene.type) || previous.length < 2 || previous.slice(-2).some(type => type !== scene.type)) return null;
+  const { fire = 0, time = 'day', label } = scene.props;
+  return scene.type === 'panorama'
+    ? { ...scene, type: 'street', props: { fire, time, people: fire > 0.4 ? 'running' : 'calm', ...(label ? { label } : {}) } }
+    : { ...scene, type: 'panorama', props: { fire, time, ...(label ? { label } : {}) } };
+}
 const contentWords = text => new Set(String(text || '').toLowerCase().match(/[a-z0-9]{4,}/g) || []);
 
 // The research sources whose fetched text shares the most words with a block's narration.
@@ -254,7 +281,7 @@ class HistoryRemotionProvider extends VideoProvider {
       'You choose the visuals for a 2D animated history explainer. The narration below is fixed: do not write or change it.',
       `There are ${blocks.length} narration blocks. Return exactly ${blocks.length} entries in "blocks", one for each id from 1 to ${blocks.length}. Reply with only JSON, for example:\n{"category": "${CATEGORIES.join('|')}", "blocks": [{"id": 1, "type": "map", "sources": ["url"], "date": "1666", "props": {}}, {"id": 2, "type": "photo", "sources": ["url"], "date": "", "props": {}}]}`,
       SCENE_SPEC,
-      '"sources": the listed URLs that state the facts in that block ([] only for title and character). "date": an optional short tag such as "1666". Mix the scene types.',
+      '"sources": the listed URLs that state the facts in that block ([] only for title and character). "date": an optional short tag such as "1666". Mix the scene types: portrait when a sentence names a real person, oldmap for where it happened, calendar when the date changes, stat for a number; never the same type 3 times in a row.',
       `Editorial rules:\n${editorialRulesText()}`,
       `Source URLs:\n${sources}`,
       photos,
@@ -286,6 +313,7 @@ class HistoryRemotionProvider extends VideoProvider {
     const fits = scene => !sceneSchema || sceneSchema.safeParse(scene).success;
     const chapters = [];
     const origin = [];
+    const types = [];
     for (const block of blocks) {
       const answer = answers.get(block.id);
       const note = message => repairs.push(`block ${block.id}: ${message}`);
@@ -315,6 +343,11 @@ class HistoryRemotionProvider extends VideoProvider {
           scene.sources = bestSources(block.text, research);
           note(`no source given; matched ${scene.sources.join(', ') || 'none'}`);
         }
+        if (scene) fitText(scene);
+        if (scene?.type === 'interior' && !fits(scene) && scene.props.characters?.length) {
+          note('interior characters did not fit the engine schema; room without characters');
+          scene.props.characters = [];
+        }
         if (scene && !fits(scene)) {
           note(`${scene.type} scene did not fit the engine schema; replaced`);
           scene = null;
@@ -329,6 +362,12 @@ class HistoryRemotionProvider extends VideoProvider {
         if (!fits(scene)) scene = { type: 'street', narration: block.text, sources: scene.sources, props: { fire: 0, people: 'calm', time: 'day' } };
         if (!fits(scene)) scene = { type: 'title', narration: block.text, sources: [], props: { text: block.chapter } };
       }
+      const swapped = varied(scene, types);
+      if (swapped && fits(swapped)) {
+        note(`third ${scene.type} in a row; used ${swapped.type}`);
+        scene = swapped;
+      }
+      types.push(scene.type);
       if (answer?.date) scene.date = String(answer.date).slice(0, 24);
       lastPhoto = scene.type === 'photo' ? scene.props.commonsFile : null;
       if (lastPhoto) photosUsed++;

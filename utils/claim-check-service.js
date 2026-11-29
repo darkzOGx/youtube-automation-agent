@@ -5,6 +5,9 @@ const { scriptScenes } = require('./scene-repair-service');
 const { editorialRulesText } = require('./editorial-rules');
 
 const MIN_WAIVER_NOTE = 10;
+const BATCH = 8;
+// Below this share of a sentence's content words in the best passage, the passage is about something else.
+const MIN_COVERAGE = 0.4;
 
 // Comparison form: lower case, straight quotes, single spaces, no thousands separators.
 function normalize(text) {
@@ -54,13 +57,31 @@ function claimId(scene, sentence) {
   return crypto.createHash('sha1').update(`${scene}\n${normalize(sentence)}`).digest('hex').slice(0, 16);
 }
 
+// Retrieval in code: the window of up to 3 consecutive source sentences that holds most of the claim's
+// content words. A 7B model asked to quote a source copied the narration back instead (tested live).
+function bestPassage(sentence, sources) {
+  const words = contentWords(sentence);
+  let best = { url: '', passage: '', coverage: 0, absent: words };
+  for (const source of sources) {
+    const lines = sentencesOf(String(source.text || source.excerpt || '').replace(/\s+/g, ' '));
+    for (let start = 0; start < lines.length; start += 1) {
+      const passage = lines.slice(start, start + 3).join(' ');
+      const text = normalize(passage);
+      const absent = words.filter(word => !hasWord(text, word));
+      const coverage = words.length ? 1 - absent.length / words.length : 0;
+      if (coverage > best.coverage) best = { url: source.url, passage: passage.slice(0, 700), coverage, absent };
+    }
+  }
+  return best;
+}
+
 function parseJSON(reply) {
   return JSON.parse(String(reply).trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/, ''));
 }
 
-// Second pass after scripting. The model must back each factual sentence with a verbatim quote from a
-// research source; the code checks the quote, the sentence's numbers and its words against the fetched
-// source text. Anything unproven is flagged. A reviewer
+// Second pass after scripting. Code finds the source passage that best matches each sentence and checks
+// its numbers; the model judges whether the passage states every fact in the sentence. Anything
+// unproven is flagged. A reviewer
 // can waive a flag with a note. Approval stays blocked until every flag is cleared or waived, and any
 // failure to run fails closed.
 class ClaimCheckService {
@@ -80,23 +101,19 @@ class ClaimCheckService {
     return this.textService;
   }
 
-  groundingPrompt(sentences, sources) {
+  groundingPrompt(items) {
     return `You check a history YouTube narration against research sources.
-For EVERY numbered sentence return one entry:
-- "factual": true if it states a checkable fact (names, dates, numbers, events, causes), false for greetings, questions, opinions-free transitions and calls to subscribe.
-- "url": the source URL that states the fact, or "" if none does.
-- "quote": the shortest passage copied EXACTLY, word for word, from that source that states the fact, or "" if none does. Never paraphrase the quote.
+Each numbered sentence comes with the source passage that matches it best. For EVERY sentence return one entry:
+- "factual": true if it states a checkable fact (names, dates, numbers, events, causes, descriptions such as weather or time of day), false only for questions and transitions with no facts.
+- "supported": true only if the passage states every fact in the sentence. Be strict: a detail the passage does not state (a date, a name, the weather, a cause) means false.
+- "missing": the facts in the sentence that the passage does not state, or "".
 - "rule": the editorial rule the sentence breaks, or "" if none.
-Return only JSON: {"sentences": [{"id": 1, "factual": true, "url": "", "quote": "", "rule": ""}]}
+Return only JSON: {"sentences": [{"id": 1, "factual": true, "supported": false, "missing": "", "rule": ""}]}
 
 Editorial rules:
 ${editorialRulesText()}
 
-Research sources:
-${sources.map(source => `[${source.url}]\n${source.excerpt || '(no text fetched)'}`).join('\n\n') || 'none'}
-
-Narration sentences:
-${sentences.map(item => `${item.id}. ${item.sentence}`).join('\n')}`;
+${items.map(item => `${item.id}. Sentence: ${item.sentence}\n   Passage: ${item.match.passage || '(no matching passage)'}`).join('\n')}`;
   }
 
   // scenes: [{label, scriptText}] (the edited scene narration on a re-run); defaults to the script.
@@ -105,39 +122,43 @@ ${sentences.map(item => `${item.id}. ${item.sentence}`).join('\n')}`;
     const sentences = [];
     for (const scene of (scenes?.length ? scenes : scriptScenes(script))) {
       const label = String(scene.label || 'Scene');
+      // Subscribe/like lines state no facts (and are not narrated in history-remotion videos).
+      if (/^call to action$/i.test(label)) continue;
       for (const sentence of sentencesOf(scene.scriptText)) sentences.push({ id: sentences.length + 1, scene: label, sentence });
     }
-    const sourceText = new Map(sources.filter(source => source?.url).map(source => [source.url, normalize(source.excerpt)]));
+    const usable = sources.filter(source => source?.url);
+    for (const item of sentences) item.match = bestPassage(item.sentence, usable);
     const result = { checkedAt: this.now().toISOString(), status: 'error', unsupported: [], waivers: [], checkedSentences: sentences.length, message: '', model: null };
     const service = this.ollama();
     result.model = service.model || null;
     try {
       const status = await service.checkOllama();
       if (!status.ok) throw new Error(status.message);
-      const grounding = parseJSON(await service.generateText(this.groundingPrompt(sentences, sources), { json: true, maxTokens: 4096, temperature: 0 }));
-      if (!Array.isArray(grounding?.sentences)) throw new Error('The grounding reply had no "sentences" list');
-      const answers = new Map(grounding.sentences.map(item => [Number(item?.id), item]));
+      // Batches keep each prompt and its JSON reply well inside a 4k-token context.
+      const answers = new Map();
+      for (let start = 0; start < sentences.length; start += BATCH) {
+        const batch = sentences.slice(start, start + BATCH);
+        const grounding = parseJSON(await service.generateText(this.groundingPrompt(batch), { json: true, maxTokens: 2048, temperature: 0 }));
+        if (!Array.isArray(grounding?.sentences)) throw new Error('The grounding reply had no "sentences" list');
+        for (const answer of grounding.sentences) if (batch.some(item => item.id === Number(answer?.id))) answers.set(Number(answer.id), answer);
+      }
 
       const flags = [];
       for (const item of sentences) {
         const answer = answers.get(item.id);
+        const { url, passage: quote, coverage, absent } = item.match;
         const flag = (reason, extra = {}) => flags.push({ id: claimId(item.scene, item.sentence), scene: item.scene, claim: item.sentence, reason, ...extra });
         if (answer?.rule) flag(`Breaks an editorial rule: ${String(answer.rule).slice(0, 200)}`);
         // A sentence the model skipped is treated as factual: unproven means flagged.
         if (answer && answer.factual === false) continue;
-        const url = String(answer?.url || '');
-        const quote = String(answer?.quote || '').trim();
-        const text = sourceText.get(url);
-        if (!quote || !url) { flag('No research source states this'); continue; }
-        if (text === undefined) { flag('Cites a URL that is not one of the research sources', { url, quote }); continue; }
-        if (!text) { flag('The source text was not fetched, so the quote cannot be verified', { url, quote }); continue; }
-        if (!text.includes(normalize(quote))) { flag('The quoted passage is not in the source', { url, quote }); continue; }
-        const missingNumbers = numbersIn(item.sentence).filter(number => !hasNumber(text, number));
-        if (missingNumbers.length) { flag(`Numbers not in the source: ${missingNumbers.join(', ')}`, { url, quote }); continue; }
-        // Detail check in code: a 7B model judging "does the quote cover every detail?" reported the
-        // quote's extra details instead (tested live). Words the source never uses are what it missed.
-        const absent = contentWords(item.sentence).filter(word => !hasWord(text, word));
-        if (absent.length) flag(`Words not found in the source: ${absent.join(', ')}`, { url, quote });
+        if (coverage < MIN_COVERAGE) { flag('No research source states this', url ? { url, quote } : {}); continue; }
+        const missingNumbers = numbersIn(item.sentence).filter(number => !hasNumber(normalize(quote), number));
+        if (missingNumbers.length) { flag(`Numbers not in the source passage: ${missingNumbers.join(', ')}`, { url, quote }); continue; }
+        // The model judges paraphrase; code guards the numbers and that the passage is about this sentence.
+        const missing = String(answer?.missing || '').trim();
+        if (answer?.supported !== true || missing) {
+          flag(`Not stated in the source${missing ? `: ${missing.slice(0, 200)}` : absent.length ? `; words not in the passage: ${absent.join(', ')}` : ''}`, { url, quote });
+        }
       }
 
       // One entry per sentence; keep reviewer waivers for sentences that did not change.
@@ -175,4 +196,4 @@ ${sentences.map(item => `${item.id}. ${item.sentence}`).join('\n')}`;
   }
 }
 
-module.exports = { ClaimCheckService, normalize, numbersIn, sentencesOf, claimId, contentWords, hasWord };
+module.exports = { ClaimCheckService, normalize, numbersIn, sentencesOf, claimId, contentWords, hasWord, bestPassage };

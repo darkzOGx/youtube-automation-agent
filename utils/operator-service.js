@@ -73,11 +73,16 @@ class OperatorService {
       }
       sceneAudioReady = readiness.every(Boolean);
     }
-    const narrationReady = intentionalSilence || productionAudioReady || sceneAudioReady;
+    // history-remotion voices the narration itself (Kokoro) inside the final video.
+    const engineNarrated = finalVideo?.provider?.actualProvider === 'history-remotion' &&
+      !finalVideo.simulated && await this.fileExists(finalVideo.path);
+    const narrationReady = intentionalSilence || productionAudioReady || sceneAudioReady || engineNarrated;
     checks.push(this.check('narration', narrationReady,
       intentionalSilence
         ? `Intentional silence confirmed: ${audio.silenceReason}`
-        : narrationReady
+        : engineNarrated && !productionAudioReady && !sceneAudioReady
+          ? 'Narration is voiced by history-remotion inside the final video'
+          : narrationReady
           ? `Narration is ready${audio.provider ? ` via ${audio.provider}` : ''}`
           : audio.intentionalSilence
             ? 'Intentional silence requires an operator confirmation and reason of at least 10 characters'

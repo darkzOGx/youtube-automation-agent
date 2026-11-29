@@ -10,6 +10,17 @@ const USER_AGENT = `YouTubeAutomationAgent/${version} (open-source research step
 // Commercial reuse with modification: public domain, CC0, CC BY and CC BY-SA. NC and ND are excluded.
 const ALLOWED_LICENSE = /^(pd\b|pd-|cc0|cc-zero|cc-by-\d|cc-by-sa-\d)/i;
 const BLOCKED_LICENSE = /\b(nc|nd)\b|non-?commercial|no-?deriv/i;
+// Prompts get only the lead (a 7B model has a 4k-token context); the claim check searches the whole article.
+const MAX_ARTICLE_CHARS = 60000;
+
+// A search for "Great Fire of London in 1666" also returns "Second Great Fire of London" (1940). When the
+// topic names a year, every hit after the first must name that year in its first sentence.
+function onTopic(topic, extract) {
+  const years = String(topic).match(/\b\d{3,4}\b/g);
+  if (!years) return true;
+  const firstSentence = String(extract).split(/(?<=[.!?])\s+/)[0];
+  return years.some(year => new RegExp(`\\b${year}\\b`).test(firstSentence));
+}
 
 function stripHtml(value) {
   return String(value || '')
@@ -60,9 +71,10 @@ class ResearchService {
       prop: 'extracts|info', exintro: 1, explaintext: 1, exsentences: 10, inprop: 'url'
     });
     const accessedAt = new Date().toISOString();
-    return (data.query?.pages || [])
+    const sources = (data.query?.pages || [])
       .filter(page => page.fullurl && page.extract)
       .sort((a, b) => (a.index || 0) - (b.index || 0))
+      .filter((page, position) => position === 0 || onTopic(topic, page.extract))
       .map(page => ({
         url: page.fullurl,
         title: page.title,
@@ -71,6 +83,13 @@ class ResearchService {
         accessedAt,
         excerpt: String(page.extract).slice(0, 2000)
       }));
+    for (const source of sources) source.text = await this.articleText(source.title).catch(() => '') || source.excerpt;
+    return sources;
+  }
+
+  async articleText(title) {
+    const data = await this.get(WIKIPEDIA_API, { action: 'query', prop: 'extracts', explaintext: 1, titles: title });
+    return String(data.query?.pages?.[0]?.extract || '').slice(0, MAX_ARTICLE_CHARS);
   }
 
   // Commons: file candidates whose licence allows commercial reuse, with licence and attribution.
@@ -133,4 +152,4 @@ function imageCredits(images = []) {
   return lines.length ? `IMAGE CREDITS:\n${lines.join('\n')}` : '';
 }
 
-module.exports = { ResearchService, commercialLicense, attributionFor, imageCredits, stripHtml };
+module.exports = { ResearchService, commercialLicense, attributionFor, imageCredits, stripHtml, onTopic };

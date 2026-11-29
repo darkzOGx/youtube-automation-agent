@@ -1185,6 +1185,17 @@ class SystemTest {
       const photoTypes = photoEpisode.chapters.flatMap(c => c.scenes.map(s => s.type));
       expect(photoTypes[0] === 'photo' && photoTypes[1] !== 'photo', 'Two photos in a row must not happen');
 
+      // From the server run: 8 of 14 beats were the same panorama, and an interior was dropped over a 21-character name.
+      const sentence = i => `Beat ${i} tells how the fire moved through the old wooden houses of the city near the river and the people carried what they could save.`;
+      const samey = { ...researched, mainContent: { sections: [{ title: 'Fire', content: [Array.from({ length: 6 }, (_, i) => sentence(i)).join(' ')] }] } };
+      replies.push(JSON.stringify({ category: 'disaster', blocks: Array.from({ length: 8 }, (_, i) => i === 1
+        ? { id: 2, type: 'interior', sources: ['https://en.wikipedia.org/wiki/Pompeii'], props: { room: 'palace', characters: [{ role: 'ruler', name: 'Sir Thomas Bloodworth', action: 'talk' }] } }
+        : { id: i + 1, type: 'panorama', sources: ['https://en.wikipedia.org/wiki/Pompeii'], props: { fire: 0.6, time: 'night' } }) }));
+      const variedTypes = (await provider.buildEpisode(samey)).chapters.flatMap(c => c.scenes);
+      const runs = variedTypes.map(s => s.type).filter((type, i, all) => i >= 2 && type === all[i - 1] && type === all[i - 2]);
+      expect(variedTypes.length >= 4 && runs.length === 0, `No scene type may appear 3 times in a row: ${variedTypes.map(s => s.type).join(', ')}`);
+      expect(variedTypes.some(s => s.type === 'interior' && s.props.characters[0].name === 'Thomas Bloodworth'), 'A too-long character name must be shortened, not drop the scene');
+
       // Full render through the mock CLI: manifest paths come back absolute.
       const outputDir = path.join(root, 'videos');
       replies.push(VALID);
@@ -1852,6 +1863,9 @@ class SystemTest {
     const http = {
       get: async (url, options) => {
         requests.push({ url, options });
+        if (url.includes('en.wikipedia.org') && options.params.titles) {
+          return { data: { query: { pages: [{ title: options.params.titles, extract: `Full article: ${options.params.titles}` }] } } };
+        }
         if (url.includes('en.wikipedia.org')) {
           return { data: { query: { pages: [
             { index: 2, title: 'Pompeii', fullurl: 'https://en.wikipedia.org/wiki/Pompeii', extract: 'Pompeii was buried in 79 AD.' },
@@ -1871,6 +1885,11 @@ class SystemTest {
     };
     const research = await new ResearchService({ http }).gather('Pompeii 79 AD');
     expect(research.sources.length === 2 && research.sources[0].url.endsWith('79_AD') && research.sources[0].excerpt === 'Vesuvius erupted in 79 AD.', 'Wikipedia sources must keep search order, URL and excerpt');
+    expect(research.sources[0].text === 'Full article: Eruption of Mount Vesuvius in 79 AD', 'Each source must carry its full article text for the claim check');
+    const { onTopic } = require('./utils/research-service');
+    expect(!onTopic('The Great Fire of London in 1666', 'The Second Great Fire of London in December 1940 was caused by an air raid. It was worse than the Great Fire of London in 1666.')
+      && onTopic('The Great Fire of London in 1666', 'This is a list of buildings that survived the Great Fire of London in 1666.')
+      && onTopic('Pompeii', 'Anything.'), 'A later hit about another year must be dropped when the topic names a year');
     expect(research.images.map(item => item.title).join() === 'File:Free.jpg,File:Old.jpg', 'Commons must drop NC, ND, unknown and non-raster files');
     expect(research.images[0].attribution === '"Free" by Jane Doe, CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0), via Wikimedia Commons: https://commons.wikimedia.org/wiki/File:Free.jpg', 'CC BY-SA attribution must name author, licence and page');
     expect(/public domain/.test(research.images[1].attribution), 'Public domain files must say so');
@@ -1910,17 +1929,22 @@ class SystemTest {
 
     // Claim check: failed, passed, and fail-closed when Ollama is down or replies badly.
     // The cases from the Oracle server run: a true claim that was wrongly flagged, and "lava" that was missed.
+    // The 7B model copied narration back as its "quote" on the server, so code now finds the passage.
     const vesuvius = [{ url: 'https://en.wikipedia.org/wiki/Vesuvius', title: 'Vesuvius',
-      excerpt: 'In 79 AD, Mount Vesuvius erupted, sending a cloud of tephra to a height of 33 km (21 mi), ejecting rock and ash at 1.5 million tons per second. The remains of about 1,500 people have been found.' }];
-    const narration = [{ label: 'Eruption', scriptText: 'Vesuvius sent ash to a height of 33 km at 1.5 million tons per second. Pompeii was buried under ash and lava. Subscribe for more! The cloud reached 40 km. Herculaneum was spared. This will surely happen again soon.' }];
-    const url = vesuvius[0].url;
+      excerpt: 'In 79 AD, Mount Vesuvius erupted.',
+      text: 'In 79 AD, Mount Vesuvius erupted, sending a cloud of tephra to a height of 33 km (21 mi), ejecting rock and ash at 1.5 million tons per second. Pompeii was buried under metres of ash and pumice. The remains of about 1,500 people have been found.' }];
+    const narration = [
+      { label: 'Eruption', scriptText: 'Vesuvius sent ash to a height of 33 km at 1.5 million tons per second. Pompeii was buried under ash and lava. Subscribe for more! The cloud reached 40 km. Herculaneum was spared. This will surely happen again soon. The remains of some 1,500 victims were found.' },
+      { label: 'Call to action', scriptText: 'Like this video. Share it with a friend.' }
+    ];
     const grounding = { sentences: [
-      { id: 1, factual: true, url, quote: 'a height of 33 km (21 mi), ejecting rock and ash at 1.5 million tons per second', rule: '' },
-      { id: 2, factual: true, url, quote: 'In 79 AD, Mount Vesuvius erupted', rule: '' },
-      { id: 3, factual: false, url: '', quote: '', rule: '' },
-      { id: 4, factual: true, url, quote: 'a height of 33 km', rule: '' },
-      { id: 5, factual: true, url, quote: 'Herculaneum was not affected', rule: '' },
-      { id: 6, factual: false, url: '', quote: '', rule: 'No predictions about the future.' }
+      { id: 1, factual: true, supported: true, missing: '', rule: '' },
+      { id: 2, factual: true, supported: false, missing: 'lava', rule: '' },
+      { id: 3, factual: false, supported: false, missing: '', rule: '' },
+      { id: 4, factual: true, supported: true, missing: '', rule: '' },
+      { id: 5, factual: true, supported: true, missing: '', rule: '' },
+      { id: 6, factual: false, supported: false, missing: '', rule: 'No predictions about the future.' },
+      { id: 7, factual: true, supported: true, missing: '', rule: '' }
     ] };
     const checker = (...replies) => {
       const prompts = [];
@@ -1935,12 +1959,17 @@ class SystemTest {
     const run = checker(JSON.stringify(grounding));
     const failed = await run.check({ scenes: narration, sources: vesuvius });
     const reasons = Object.fromEntries(failed.unsupported.map(item => [item.claim, item.reason]));
-    expect(failed.status === 'failed' && failed.checkedSentences === 6 && run.prompts.length === 1 && run.prompts[0].json === true, 'The check must cover every sentence in one JSON-mode call');
-    expect(!reasons['Vesuvius sent ash to a height of 33 km at 1.5 million tons per second.'], 'A sentence backed by a verified quote and its numbers must not be flagged');
-    expect(/Words not found in the source: .*lava/.test(reasons['Pompeii was buried under ash and lava.']), 'A detail missing from the quote (lava) must be flagged');
-    expect(/Numbers not in the source: 40/.test(reasons['The cloud reached 40 km.']), 'A number missing from the source must be flagged');
-    expect(/quoted passage is not in the source/.test(reasons['Herculaneum was spared.']), 'An invented quote must be flagged');
+    expect(failed.status === 'failed' && failed.checkedSentences === 7 && run.prompts.length === 1 && run.prompts[0].json === true, 'The check must cover every narrated sentence (not the call to action) in one JSON-mode call');
+    expect(run.prompts[0].text.includes('Passage: In 79 AD, Mount Vesuvius erupted, sending a cloud'), 'The prompt must carry the passage code found in the full article text');
+    expect(!reasons['Vesuvius sent ash to a height of 33 km at 1.5 million tons per second.'], 'A sentence backed by a passage with its numbers must not be flagged');
+    expect(!reasons['The remains of some 1,500 victims were found.'], 'A paraphrase the model confirms, with its numbers in the passage, must pass');
+    expect(/Not stated in the source: lava/.test(reasons['Pompeii was buried under ash and lava.']), 'A detail missing from the passage (lava) must be flagged');
+    expect(/Numbers not in the source passage: 40/.test(reasons['The cloud reached 40 km.']), 'A number missing from the passage must be flagged even when the model says supported');
+    expect(/No research source states this/.test(reasons['Herculaneum was spared.']), 'A sentence no source passage matches must be flagged even when the model says supported');
     expect(/editorial rule/.test(reasons['This will surely happen again soon.']) && !reasons['Subscribe for more!'], 'Rule breaks are flagged; non-factual sentences are not');
+    const many = checker(JSON.stringify({ sentences: [] }), JSON.stringify({ sentences: [] }));
+    const skipped = await many.check({ scenes: [{ label: 'Long', scriptText: 'Vesuvius erupted in 79 AD. '.repeat(9) }], sources: vesuvius });
+    expect(many.prompts.length === 2 && skipped.unsupported.length === 1, 'Nine sentences must go in two batches, and unanswered sentences must be flagged');
 
     // Waivers: a note is required, every flag must be cleared, and waivers survive a re-run of unchanged text.
     const lava = failed.unsupported.find(item => /lava/.test(item.claim));
@@ -1965,6 +1994,10 @@ class SystemTest {
     const operator = new OperatorService({ getRow: async () => ({ count: 1 }) });
     const quality = await operator.runQualityChecks({ script: { claimCheck: failed }, assets: {} });
     expect(quality.checks.some(check => check.id === 'claim_check' && !check.passed && check.blocking), 'A failed claim check must be a blocking quality failure');
+    const engineVideo = (actualProvider) => ({ script: {}, assets: { audio: { status: 'unavailable' }, finalVideo: { path: path.join(process.cwd(), 'package.json'), provider: { actualProvider } } } });
+    const voiced = await operator.runQualityChecks(engineVideo('history-remotion'));
+    const silent = await operator.runQualityChecks(engineVideo('slideshow'));
+    expect(voiced.checks.find(check => check.id === 'narration').passed && !silent.checks.find(check => check.id === 'narration').passed, 'A history-remotion video carries its own narration; a slideshow without audio does not');
     const agent = new YouTubeAutomationAgent();
     agent.db = { getProductionBundle: async () => ({ id: 'p1', script: { claimCheck: failed }, editorData: {}, seo: {}, strategy: {}, assets: {} }) };
     let blocked = null;
