@@ -4,8 +4,8 @@ const fs = require('fs').promises;
 const { Logger } = require('../utils/logger');
 
 class Database {
-  constructor() {
-    this.dbPath = path.join(__dirname, '..', 'data', 'youtube_automation.db');
+  constructor(options = {}) {
+    this.dbPath = options.dbPath || path.join(__dirname, '..', 'data', 'youtube_automation.db');
     this.db = null;
     this.logger = new Logger('Database');
   }
@@ -516,6 +516,7 @@ class Database {
         start_seconds REAL NOT NULL DEFAULT 0,
         duration REAL NOT NULL DEFAULT 30,
         layout TEXT NOT NULL DEFAULT 'blur',
+        caption_style TEXT NOT NULL DEFAULT 'kinetic-pop',
         rationale TEXT,
         status TEXT NOT NULL DEFAULT 'proposed',
         output_path TEXT,
@@ -616,6 +617,74 @@ class Database {
         completed_at TEXT NOT NULL,
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
       )`,
+      `CREATE TABLE IF NOT EXISTS content_opportunities (
+        id TEXT PRIMARY KEY,
+        fingerprint TEXT NOT NULL UNIQUE,
+        topic TEXT NOT NULL,
+        angle TEXT,
+        source_type TEXT NOT NULL DEFAULT 'competitor_outlier',
+        source_url TEXT,
+        source_title TEXT,
+        channel_name TEXT,
+        outlier_multiplier REAL,
+        views INTEGER,
+        channel_median_views INTEGER,
+        velocity_views_per_day REAL,
+        demand_score REAL,
+        channel_fit_score REAL,
+        freshness_score REAL,
+        competition_score REAL,
+        expected_outcome_score REAL,
+        overall_score REAL NOT NULL DEFAULT 0,
+        evidence_confidence TEXT NOT NULL DEFAULT 'low',
+        signals TEXT NOT NULL DEFAULT '{}',
+        missing_signals TEXT NOT NULL DEFAULT '[]',
+        provenance TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'discovered',
+        promoted_idea_id TEXT,
+        reviewer_notes TEXT,
+        discovered_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        reviewed_at TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`,
+      `CREATE TABLE IF NOT EXISTS production_localizations (
+        id TEXT PRIMARY KEY,
+        production_id TEXT NOT NULL,
+        language_code TEXT NOT NULL,
+        language_name TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'draft',
+        translated_title TEXT NOT NULL DEFAULT '',
+        translated_description TEXT NOT NULL DEFAULT '',
+        translated_tags TEXT NOT NULL DEFAULT '[]',
+        translated_script TEXT NOT NULL DEFAULT '{}',
+        scene_translations TEXT NOT NULL DEFAULT '[]',
+        captions_srt_path TEXT,
+        captions_ass_path TEXT,
+        dubbed_audio_path TEXT,
+        dubbed_video_path TEXT,
+        tts_provider TEXT,
+        tts_model TEXT,
+        translation_provider TEXT,
+        translation_model TEXT,
+        cost_evidence TEXT NOT NULL DEFAULT '{}',
+        preserved_checks TEXT NOT NULL DEFAULT '{}',
+        handoff_notes TEXT,
+        youtube_caption_id TEXT,
+        metadata_published_at TEXT,
+        captions_published_at TEXT,
+        approved_at TEXT,
+        reviewer_notes TEXT,
+        error TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(production_id, language_code),
+        FOREIGN KEY (production_id) REFERENCES productions(id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_content_opportunities_status_score
+       ON content_opportunities(status, overall_score DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_production_localizations_prod
+       ON production_localizations(production_id, language_code)`,
             // System Settings
       `CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
@@ -647,13 +716,16 @@ class Database {
     await this.ensureColumns('discoverability_audits', {
       error_code: 'TEXT'
     });
+    await this.ensureColumns('shorts_clips', {
+      caption_style: "TEXT NOT NULL DEFAULT 'kinetic-pop'"
+    });
 
     // Insert default settings
     await this.insertDefaultSettings();
   }
 
   async ensureColumns(tableName, columns) {
-    const allowedTables = new Set(['production_scenes', 'channel_strategies', 'discoverability_audits']);
+    const allowedTables = new Set(['production_scenes', 'channel_strategies', 'discoverability_audits', 'shorts_clips']);
     if (!allowedTables.has(tableName)) throw new Error(`Unsupported migration table: ${tableName}`);
     const existing = new Set((await this.getAllRows(`PRAGMA table_info(${tableName})`)).map(column => column.name));
     for (const [columnName, definition] of Object.entries(columns)) {
@@ -1291,14 +1363,14 @@ class Database {
       await this.executeQuery(
         `INSERT INTO shorts_clips (
           id, production_id, position, title, description, tags, source_scene_ids,
-          start_seconds, duration, layout, rationale, status, output_path, captions_path,
+          start_seconds, duration, layout, caption_style, rationale, status, output_path, captions_path,
           publish_time, privacy_status, inherited_evidence, rendered_at, approved_at,
           schedule_id, youtube_id, youtube_url, error
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           id, productionId, position, clip.title, clip.description || '', JSON.stringify(clip.tags || []),
           JSON.stringify(clip.sourceSceneIds || []), Number(clip.startSeconds || 0), Number(clip.duration || 30),
-          clip.layout || 'blur', clip.rationale || null, clip.status || 'proposed', clip.outputPath || null,
+          clip.layout || 'blur', clip.captionStyle || 'kinetic-pop', clip.rationale || null, clip.status || 'proposed', clip.outputPath || null,
           clip.captionsPath || null, clip.publishTime || null, clip.privacyStatus || 'private',
           JSON.stringify(clip.inheritedEvidence || {}), clip.renderedAt || null, clip.approvedAt || null,
           clip.scheduleId || null, clip.youtubeId || null, clip.youtubeUrl || null, clip.error || null
@@ -1327,13 +1399,13 @@ class Database {
     await this.executeQuery(
       `UPDATE shorts_clips SET
         title = ?, description = ?, tags = ?, source_scene_ids = ?, start_seconds = ?,
-        duration = ?, layout = ?, rationale = ?, status = ?, output_path = ?, captions_path = ?,
+        duration = ?, layout = ?, caption_style = ?, rationale = ?, status = ?, output_path = ?, captions_path = ?,
         publish_time = ?, privacy_status = ?, inherited_evidence = ?, rendered_at = ?, approved_at = ?,
         schedule_id = ?, youtube_id = ?, youtube_url = ?, error = ?, updated_at = datetime('now')
        WHERE id = ?`,
       [
         next.title, next.description || '', JSON.stringify(next.tags || []), JSON.stringify(next.sourceSceneIds || []),
-        Number(next.startSeconds || 0), Number(next.duration || 30), next.layout || 'blur', next.rationale || null,
+        Number(next.startSeconds || 0), Number(next.duration || 30), next.layout || 'blur', next.captionStyle || 'kinetic-pop', next.rationale || null,
         next.status || 'proposed', next.outputPath || null, next.captionsPath || null, next.publishTime || null,
         next.privacyStatus || 'private', JSON.stringify(next.inheritedEvidence || {}), next.renderedAt || null,
         next.approvedAt || null, next.scheduleId || null, next.youtubeId || null, next.youtubeUrl || null,
@@ -1353,6 +1425,7 @@ class Database {
       sourceSceneIds: JSON.parse(row.source_scene_ids || '[]'),
       startSeconds: Number(row.start_seconds || 0),
       duration: Number(row.duration || 0),
+      captionStyle: row.caption_style || 'kinetic-pop',
       outputPath: row.output_path || null,
       captionsPath: row.captions_path || null,
       publishTime: row.publish_time || null,
@@ -2865,6 +2938,251 @@ class Database {
         });
       });
     }
+  }
+
+  // Content Opportunity Radar (Outlier Finder)
+  parseContentOpportunity(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      fingerprint: row.fingerprint,
+      topic: row.topic,
+      angle: row.angle || null,
+      sourceType: row.source_type,
+      sourceUrl: row.source_url || null,
+      sourceTitle: row.source_title || null,
+      channelName: row.channel_name || null,
+      outlierMultiplier: row.outlier_multiplier !== null && row.outlier_multiplier !== undefined ? Number(row.outlier_multiplier) : null,
+      views: row.views !== null && row.views !== undefined ? Number(row.views) : null,
+      channelMedianViews: row.channel_median_views !== null && row.channel_median_views !== undefined ? Number(row.channel_median_views) : null,
+      velocityViewsPerDay: row.velocity_views_per_day !== null && row.velocity_views_per_day !== undefined ? Number(row.velocity_views_per_day) : null,
+      scores: {
+        demand: row.demand_score !== null && row.demand_score !== undefined ? Number(row.demand_score) : null,
+        channelFit: row.channel_fit_score !== null && row.channel_fit_score !== undefined ? Number(row.channel_fit_score) : null,
+        freshness: row.freshness_score !== null && row.freshness_score !== undefined ? Number(row.freshness_score) : null,
+        competition: row.competition_score !== null && row.competition_score !== undefined ? Number(row.competition_score) : null,
+        expectedOutcome: row.expected_outcome_score !== null && row.expected_outcome_score !== undefined ? Number(row.expected_outcome_score) : null,
+        overall: Number(row.overall_score || 0)
+      },
+      evidenceConfidence: row.evidence_confidence || 'low',
+      signals: JSON.parse(row.signals || '{}'),
+      missingSignals: JSON.parse(row.missing_signals || '[]'),
+      provenance: JSON.parse(row.provenance || '[]'),
+      status: row.status || 'discovered',
+      promotedIdeaId: row.promoted_idea_id || null,
+      reviewerNotes: row.reviewer_notes || null,
+      discoveredAt: row.discovered_at || row.created_at,
+      reviewedAt: row.reviewed_at || null,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    };
+  }
+
+  async upsertContentOpportunity(opportunity) {
+    const existing = await this.getRow('SELECT * FROM content_opportunities WHERE fingerprint = ?', [opportunity.fingerprint]);
+    const id = existing?.id || opportunity.id || this.generateId('opp');
+    const status = existing && ['approved', 'dismissed'].includes(existing.status)
+      ? existing.status
+      : (opportunity.status || existing?.status || 'discovered');
+
+    if (existing) {
+      await this.executeQuery(
+        `UPDATE content_opportunities SET
+          topic = ?, angle = ?, source_type = ?, source_url = ?, source_title = ?, channel_name = ?,
+          outlier_multiplier = ?, views = ?, channel_median_views = ?, velocity_views_per_day = ?,
+          demand_score = ?, channel_fit_score = ?, freshness_score = ?, competition_score = ?,
+          expected_outcome_score = ?, overall_score = ?, evidence_confidence = ?,
+          signals = ?, missing_signals = ?, provenance = ?, status = ?, updated_at = datetime('now')
+         WHERE id = ?`,
+        [
+          opportunity.topic, opportunity.angle || null, opportunity.sourceType || 'competitor_outlier',
+          opportunity.sourceUrl || null, opportunity.sourceTitle || null, opportunity.channelName || null,
+          opportunity.outlierMultiplier ?? null, opportunity.views ?? null, opportunity.channelMedianViews ?? null,
+          opportunity.velocityViewsPerDay ?? null,
+          opportunity.scores?.demand ?? null, opportunity.scores?.channelFit ?? null,
+          opportunity.scores?.freshness ?? null, opportunity.scores?.competition ?? null,
+          opportunity.scores?.expectedOutcome ?? null, Number(opportunity.scores?.overall || 0),
+          opportunity.evidenceConfidence || 'low',
+          JSON.stringify(opportunity.signals || {}),
+          JSON.stringify(opportunity.missingSignals || []),
+          JSON.stringify(opportunity.provenance || []),
+          status, id
+        ]
+      );
+      return this.getContentOpportunity(id);
+    }
+
+    await this.executeQuery(
+      `INSERT INTO content_opportunities (
+        id, fingerprint, topic, angle, source_type, source_url, source_title, channel_name,
+        outlier_multiplier, views, channel_median_views, velocity_views_per_day,
+        demand_score, channel_fit_score, freshness_score, competition_score,
+        expected_outcome_score, overall_score, evidence_confidence,
+        signals, missing_signals, provenance, status, promoted_idea_id, reviewer_notes, discovered_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id, opportunity.fingerprint, opportunity.topic, opportunity.angle || null,
+        opportunity.sourceType || 'competitor_outlier', opportunity.sourceUrl || null,
+        opportunity.sourceTitle || null, opportunity.channelName || null,
+        opportunity.outlierMultiplier ?? null, opportunity.views ?? null,
+        opportunity.channelMedianViews ?? null, opportunity.velocityViewsPerDay ?? null,
+        opportunity.scores?.demand ?? null, opportunity.scores?.channelFit ?? null,
+        opportunity.scores?.freshness ?? null, opportunity.scores?.competition ?? null,
+        opportunity.scores?.expectedOutcome ?? null, Number(opportunity.scores?.overall || 0),
+        opportunity.evidenceConfidence || 'low',
+        JSON.stringify(opportunity.signals || {}),
+        JSON.stringify(opportunity.missingSignals || []),
+        JSON.stringify(opportunity.provenance || []),
+        status, opportunity.promotedIdeaId || null, opportunity.reviewerNotes || null,
+        opportunity.discoveredAt || new Date().toISOString()
+      ]
+    );
+    return this.getContentOpportunity(id);
+  }
+
+  async getContentOpportunity(id) {
+    const row = await this.getRow('SELECT * FROM content_opportunities WHERE id = ?', [id]);
+    return this.parseContentOpportunity(row);
+  }
+
+  async listContentOpportunities({ status = 'all', limit = 50 } = {}) {
+    const safeLimit = Math.min(200, Math.max(1, Number(limit || 50)));
+    const rows = status && status !== 'all'
+      ? await this.getAllRows(
+          'SELECT * FROM content_opportunities WHERE status = ? ORDER BY overall_score DESC, updated_at DESC LIMIT ?',
+          [status, safeLimit]
+        )
+      : await this.getAllRows(
+          'SELECT * FROM content_opportunities ORDER BY overall_score DESC, updated_at DESC LIMIT ?',
+          [safeLimit]
+        );
+    return rows.map(row => this.parseContentOpportunity(row));
+  }
+
+  async updateContentOpportunity(id, changes = {}) {
+    const current = await this.getContentOpportunity(id);
+    if (!current) return null;
+    const next = { ...current, ...changes };
+    await this.executeQuery(
+      `UPDATE content_opportunities SET
+        topic = ?, angle = ?, status = ?, promoted_idea_id = ?, reviewer_notes = ?, reviewed_at = ?,
+        updated_at = datetime('now')
+       WHERE id = ?`,
+      [
+        next.topic, next.angle || null, next.status || 'discovered',
+        next.promotedIdeaId || null, next.reviewerNotes || null, next.reviewedAt || null, id
+      ]
+    );
+    return this.getContentOpportunity(id);
+  }
+
+  // Localization & Dubbing Studio
+  parseProductionLocalization(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      productionId: row.production_id,
+      languageCode: row.language_code,
+      languageName: row.language_name,
+      status: row.status,
+      translatedTitle: row.translated_title || '',
+      translatedDescription: row.translated_description || '',
+      translatedTags: JSON.parse(row.translated_tags || '[]'),
+      translatedScript: JSON.parse(row.translated_script || '{}'),
+      sceneTranslations: JSON.parse(row.scene_translations || '[]'),
+      captionsSrtPath: row.captions_srt_path || null,
+      captionsAssPath: row.captions_ass_path || null,
+      dubbedAudioPath: row.dubbed_audio_path || null,
+      dubbedVideoPath: row.dubbed_video_path || null,
+      ttsProvider: row.tts_provider || null,
+      ttsModel: row.tts_model || null,
+      translationProvider: row.translation_provider || null,
+      translationModel: row.translation_model || null,
+      costEvidence: JSON.parse(row.cost_evidence || '{}'),
+      preservedChecks: JSON.parse(row.preserved_checks || '{}'),
+      handoffNotes: row.handoff_notes || null,
+      youtubeCaptionId: row.youtube_caption_id || null,
+      metadataPublishedAt: row.metadata_published_at || null,
+      captionsPublishedAt: row.captions_published_at || null,
+      approvedAt: row.approved_at || null,
+      reviewerNotes: row.reviewer_notes || null,
+      error: row.error || null,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    };
+  }
+
+  async upsertProductionLocalization(loc) {
+    const existing = await this.getRow(
+      'SELECT * FROM production_localizations WHERE production_id = ? AND language_code = ?',
+      [loc.productionId, loc.languageCode]
+    );
+    const id = existing?.id || loc.id || this.generateId('loc');
+    if (existing) {
+      await this.executeQuery(
+        `UPDATE production_localizations SET
+          language_name = ?, status = ?, translated_title = ?, translated_description = ?,
+          translated_tags = ?, translated_script = ?, scene_translations = ?,
+          captions_srt_path = ?, captions_ass_path = ?, dubbed_audio_path = ?, dubbed_video_path = ?,
+          tts_provider = ?, tts_model = ?, translation_provider = ?, translation_model = ?,
+          cost_evidence = ?, preserved_checks = ?, handoff_notes = ?, youtube_caption_id = ?,
+          metadata_published_at = ?, captions_published_at = ?, approved_at = ?, reviewer_notes = ?,
+          error = ?, updated_at = datetime('now')
+         WHERE id = ?`,
+        [
+          loc.languageName, loc.status || existing.status, loc.translatedTitle || '', loc.translatedDescription || '',
+          JSON.stringify(loc.translatedTags || []), JSON.stringify(loc.translatedScript || {}),
+          JSON.stringify(loc.sceneTranslations || []), loc.captionsSrtPath || null, loc.captionsAssPath || null,
+          loc.dubbedAudioPath || null, loc.dubbedVideoPath || null, loc.ttsProvider || null, loc.ttsModel || null,
+          loc.translationProvider || null, loc.translationModel || null, JSON.stringify(loc.costEvidence || {}),
+          JSON.stringify(loc.preservedChecks || {}), loc.handoffNotes || null, loc.youtubeCaptionId || null,
+          loc.metadataPublishedAt || null, loc.captionsPublishedAt || null, loc.approvedAt || null,
+          loc.reviewerNotes || null, loc.error || null, id
+        ]
+      );
+      return this.getProductionLocalization(id);
+    }
+
+    await this.executeQuery(
+      `INSERT INTO production_localizations (
+        id, production_id, language_code, language_name, status, translated_title, translated_description,
+        translated_tags, translated_script, scene_translations, captions_srt_path, captions_ass_path,
+        dubbed_audio_path, dubbed_video_path, tts_provider, tts_model, translation_provider, translation_model,
+        cost_evidence, preserved_checks, handoff_notes, youtube_caption_id, metadata_published_at,
+        captions_published_at, approved_at, reviewer_notes, error
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id, loc.productionId, loc.languageCode, loc.languageName, loc.status || 'draft',
+        loc.translatedTitle || '', loc.translatedDescription || '',
+        JSON.stringify(loc.translatedTags || []), JSON.stringify(loc.translatedScript || {}),
+        JSON.stringify(loc.sceneTranslations || []), loc.captionsSrtPath || null, loc.captionsAssPath || null,
+        loc.dubbedAudioPath || null, loc.dubbedVideoPath || null, loc.ttsProvider || null, loc.ttsModel || null,
+        loc.translationProvider || null, loc.translationModel || null, JSON.stringify(loc.costEvidence || {}),
+        JSON.stringify(loc.preservedChecks || {}), loc.handoffNotes || null, loc.youtubeCaptionId || null,
+        loc.metadataPublishedAt || null, loc.captionsPublishedAt || null, loc.approvedAt || null,
+        loc.reviewerNotes || null, loc.error || null
+      ]
+    );
+    return this.getProductionLocalization(id);
+  }
+
+  async getProductionLocalization(id) {
+    const row = await this.getRow('SELECT * FROM production_localizations WHERE id = ?', [id]);
+    return this.parseProductionLocalization(row);
+  }
+
+  async listProductionLocalizations(productionId) {
+    const rows = await this.getAllRows(
+      'SELECT * FROM production_localizations WHERE production_id = ? ORDER BY created_at DESC',
+      [productionId]
+    );
+    return rows.map(row => this.parseProductionLocalization(row));
+  }
+
+  async updateProductionLocalization(id, changes = {}) {
+    const current = await this.getProductionLocalization(id);
+    if (!current) return null;
+    return this.upsertProductionLocalization({ ...current, ...changes, id });
   }
 
   async backup() {

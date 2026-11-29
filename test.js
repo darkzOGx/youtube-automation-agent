@@ -67,7 +67,15 @@ class SystemTest {
       { name: 'Reply Approval and Posting', test: () => this.testReplyApprovalAndPosting() },
       { name: 'Engagement AI Provider Wiring', test: () => this.testEngagementAIProviderWiring() },
       { name: 'Engagement Sync Schedule', test: () => this.testEngagementSyncSchedule() },
-      { name: 'Growth Experiment Refresh Schedule', test: () => this.testGrowthExperimentRefreshSchedule() }
+      { name: 'Growth Experiment Refresh Schedule', test: () => this.testGrowthExperimentRefreshSchedule() },
+      { name: 'Kinetic Captions, Ken Burns & Auto-Ducked BGM', test: () => this.testKineticCaptionsAndMotion() },
+      { name: 'Stock B-Roll & Channel Recipes', test: () => this.testStockBRollAndRecipes() },
+      { name: 'Local LLM (Ollama/LM Studio) & Local TTS', test: () => this.testLocalStackProviders() },
+      { name: 'URL/GitHub Ingest & Multi-Platform Export Pack', test: () => this.testSourceIngestAndExportPack() },
+      { name: 'MCP Server Protocol & Tools', test: () => this.testMCPServer() },
+      { name: 'Content Opportunity Radar (Outlier Finder)', test: () => this.testOpportunityRadar() },
+      { name: 'Localization & Dubbing Studio', test: () => this.testLocalizationDubbingStudio() },
+      { name: 'Feed Simulator, Run Receipts, CLI & Demo Mode', test: () => this.testFeedSimulatorReceiptsAndDemo() }
     ];
 
     let passed = 0;
@@ -3933,6 +3941,533 @@ class SystemTest {
     }
     const noService = new DailyAutomation({}, {}, {});
     await noService.refreshGrowthExperiments();
+  }
+
+  async testKineticCaptionsAndMotion() {
+    const fs = require('fs').promises;
+    const os = require('os');
+    const sharp = require('sharp');
+    const {
+      listCaptionStyles,
+      buildKineticASS,
+      buildSRT,
+      writeCaptionArtifacts
+    } = require('./utils/kinetic-captions-service');
+    const { AIVideoGenerator } = require('./utils/ai-video-generator');
+    const { checkFFmpeg, runFFmpeg } = require('./utils/ffmpeg');
+
+    const styles = listCaptionStyles();
+    if (!styles.some(s => s.id === 'kinetic-pop') || !styles.some(s => s.id === 'karaoke-bold')) {
+      throw new Error('Kinetic caption styles missing');
+    }
+
+    const scenes = [
+      { label: 'Hook', duration: 3, scriptText: 'At twice the speed of sound Concorde changed flight.' },
+      { label: 'Point 1', duration: 3, scriptText: 'Fuel burn and sonic boom rules ended it.' }
+    ];
+    const ass = buildKineticASS(scenes, 6, { styleId: 'kinetic-pop', width: 1080, height: 1920 });
+    if (!ass.includes('[V4+ Styles]') || !ass.includes('Dialogue:') || !ass.includes('\\c&H004DE1FF')) {
+      throw new Error('Kinetic ASS output is missing expected style or active-word highlight tags');
+    }
+    const srt = buildSRT(scenes, 6);
+    if (!srt.includes('00:00:00,000 -->')) {
+      throw new Error('SRT caption generation failed');
+    }
+
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-kinetic-'));
+    try {
+      const artifacts = await writeCaptionArtifacts(scenes, 6, path.join(dir, 'sample'), { styleId: 'kinetic-pop' });
+      if (!artifacts.srtPath || !artifacts.assPath || !artifacts.burnFilter.startsWith('ass=')) {
+        throw new Error('writeCaptionArtifacts did not emit paired .srt and .ass artifacts');
+      }
+
+      if (await checkFFmpeg()) {
+        const stillA = path.join(dir, 'a.png');
+        const stillB = path.join(dir, 'b.png');
+        await sharp({ create: { width: 320, height: 180, channels: 3, background: { r: 20, g: 40, b: 90 } } }).png().toFile(stillA);
+        await sharp({ create: { width: 320, height: 180, channels: 3, background: { r: 90, g: 30, b: 40 } } }).png().toFile(stillB);
+
+        const generator = new AIVideoGenerator({});
+        const visualPath = path.join(dir, 'kenburns.mp4');
+        await generator.renderSlidesToVideo([stillA, stillB], 4, visualPath, { motionEffect: 'kenburns' });
+        const stats = await fs.stat(visualPath);
+        if (stats.size < 1000) throw new Error('Ken Burns slideshow MP4 was unexpectedly small');
+
+        // Verify auto-ducked background music mixing via FFmpeg sidechaincompress
+        const voicePath = path.join(dir, 'voice.mp3');
+        const bgmPath = path.join(dir, 'bgm.mp3');
+        const muxedPath = path.join(dir, 'muxed.mp4');
+        await runFFmpeg(['-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=3', '-c:a', 'libmp3lame', voicePath]);
+        await runFFmpeg(['-y', '-f', 'lavfi', '-i', 'sine=frequency=220:duration=4', '-c:a', 'libmp3lame', bgmPath]);
+        await generator.addAudioToVideo(visualPath, voicePath, muxedPath, { bgmPath, bgmVolume: 0.15 });
+        const muxStats = await fs.stat(muxedPath);
+        if (muxStats.size < 1000) throw new Error('Auto-ducked BGM MP4 output was empty');
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  async testStockBRollAndRecipes() {
+    const fs = require('fs').promises;
+    const os = require('os');
+    const { StockBRollService, extractSearchQuery } = require('./utils/stock-broll-service');
+    const { listRecipes, applyRecipeToGeneration, applyRecipeToStrategy } = require('./utils/channel-recipes');
+
+    if (extractSearchQuery('Cinematic shot of supersonic jet over ocean').split(' ').length < 2) {
+      throw new Error('Stock keyword extractor failed to retain meaningful words');
+    }
+
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-stock-'));
+    try {
+      let fetchCalls = 0;
+      const fakeMp4 = Buffer.concat([Buffer.from([0, 0, 0, 20]), Buffer.from('ftypisom'), Buffer.alloc(1024, 1)]);
+      const service = new StockBRollService({ pexels: { apiKey: 'test-pexels' } }, {
+        cacheDir: dir,
+        fetchImpl: async url => {
+          fetchCalls++;
+          if (url.includes('api.pexels.com/videos/search')) {
+            return {
+              ok: true,
+              json: async () => ({
+                videos: [{
+                  id: 991,
+                  url: 'https://www.pexels.com/video/991/',
+                  duration: 7,
+                  user: { name: 'Alex Camera', url: 'https://www.pexels.com/@alex' },
+                  video_files: [{ file_type: 'video/mp4', width: 1280, height: 720, link: 'https://videos.pexels.com/991.mp4' }]
+                }]
+              })
+            };
+          }
+          return { ok: true, arrayBuffer: async () => fakeMp4 };
+        }
+      });
+
+      const first = await service.fetchForScenes(['Supersonic jet climbing through clouds'], { mediaType: 'video', maxClips: 1 });
+      if (first.length !== 1 || first[0].provider !== 'pexels' || !first[0].provenanceSource?.url.includes('pexels.com')) {
+        throw new Error('Stock B-roll download did not return verified provenance metadata');
+      }
+      const callsAfterFirst = fetchCalls;
+      const second = await service.fetchForScenes(['Supersonic jet climbing through clouds'], { mediaType: 'video', maxClips: 1 });
+      if (!second[0].cached || fetchCalls !== callsAfterFirst + 1) {
+        throw new Error('Stock B-roll cache was not reused on repeat download');
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+
+    const recipes = listRecipes();
+    if (recipes.length < 5) throw new Error('Expected at least 5 built-in viral channel recipes');
+    const applied = applyRecipeToGeneration('faceless-history', {});
+    const strategy = applyRecipeToStrategy('ai-tech-digest', {});
+    if (!applied.topic || applied.style !== 'story' || !strategy.contentPillars.length) {
+      throw new Error('Channel recipe application returned incomplete parameters');
+    }
+  }
+
+  async testLocalStackProviders() {
+    const { AITextService, PROVIDERS } = require('./utils/ai-text-service');
+    const { AIVideoGenerator } = require('./utils/ai-video-generator');
+
+    if (!PROVIDERS.ollama?.local || !PROVIDERS.local_llm?.local) {
+      throw new Error('Ollama and local_llm providers must be registered as local');
+    }
+
+    const ollamaService = new AITextService({
+      aiProvider: { provider: 'ollama', model: 'llama3.3', baseURL: 'http://127.0.0.1:11434/v1' }
+    });
+    if (!ollamaService.client || ollamaService.model !== 'llama3.3' || !ollamaService.providerName.includes('Ollama')) {
+      throw new Error('Ollama failed to initialize without an API key');
+    }
+
+    const cm = new CredentialManager();
+    cm.credentials = { aiProvider: { provider: 'ollama', model: 'llama3.3' } };
+    if (!cm.hasAITextProvider() || !cm.hasLocalGenerationReady()) {
+      throw new Error('CredentialManager must recognize local Ollama provider for local generation');
+    }
+
+    const generator = new AIVideoGenerator({ localTts: { baseURL: 'http://127.0.0.1:8880/v1', voice: 'af_heart', model: 'kokoro' } });
+    if (generator.localTtsUrl !== 'http://127.0.0.1:8880/v1' || generator.localTtsModel !== 'kokoro') {
+      throw new Error('AIVideoGenerator did not capture local Kokoro TTS configuration');
+    }
+  }
+
+  async testSourceIngestAndExportPack() {
+    const fs = require('fs').promises;
+    const os = require('os');
+    const { SourceIngestService, assertSafePublicUrl } = require('./utils/source-ingest-service');
+    const { ExportPackService } = require('./utils/export-pack-service');
+
+    let blocked = false;
+    try { assertSafePublicUrl('http://127.0.0.1:3456/secret'); } catch (_e) { blocked = true; }
+    if (!blocked) throw new Error('SSRF guard failed to block loopback URL');
+    blocked = false;
+    try { assertSafePublicUrl('http://169.254.169.254/latest/meta-data/'); } catch (_e) { blocked = true; }
+    if (!blocked) throw new Error('SSRF guard failed to block link-local metadata IP');
+
+    const ingest = new SourceIngestService({
+      fetchImpl: async url => {
+        if (url.includes('api.github.com/repos/demo/tool')) {
+          return {
+            ok: true,
+            text: async () => JSON.stringify({
+              full_name: 'demo/tool',
+              description: 'Fast local video workflow engine',
+              language: 'JavaScript',
+              stargazers_count: 1500,
+              default_branch: 'main',
+              topics: ['ai', 'video']
+            })
+          };
+        }
+        return {
+          ok: true,
+          text: async () => '# Demo Tool\n\n- Zero-key Ollama mode\n- Kinetic word-by-word captions\n\nBuild videos locally in 60 seconds without cloud lock-in.'
+        };
+      }
+    });
+    const brief = await ingest.ingestUrl('https://github.com/demo/tool');
+    if (brief.kind !== 'github_repo' || !brief.provenanceSource?.url.includes('github.com/demo/tool') || brief.keyPoints.length < 3) {
+      throw new Error('GitHub repo ingest did not return structured brief and provenance');
+    }
+
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-export-'));
+    const db = new Database({ dbPath: path.join(dir, 'test.db') });
+    await db.initialize();
+    try {
+      const prodId = 'export_prod_1';
+      const prod = {
+        id: prodId, status: 'needs_review',
+        strategy: { topic: 'Local AI Video Workflows', contentType: 'tutorial' },
+        script: {
+          title: 'How to Run an AI Video Pipeline 100% Locally',
+          hook: { text: 'You can build a full video workflow without paying a single cloud API bill.' },
+          mainContent: { sections: [{ title: 'Ollama + Kokoro', content: 'Pair local LLMs with open TTS and Pexels stock B-roll.' }] },
+          conclusion: { finalThought: 'Keep your keys and footage on your own machine.' }
+        },
+        seo: { title: 'How to Run an AI Video Pipeline 100% Locally', description: 'Step-by-step local guide.', tags: ['ollama', 'opensource', 'youtube'] },
+        assets: { finalVideo: { path: path.join(dir, 'video.mp4') }, thumbnail: { path: path.join(dir, 'thumb.png') } },
+        timeline: {}
+      };
+      await db.saveProductionData(prod);
+      await db.saveProductionSnapshot(prod);
+
+      const service = new ExportPackService(db, { outputRoot: path.join(dir, 'exports') });
+      const pack = await service.buildExportPack(prodId);
+      if (!pack.platforms.tiktok.caption || !pack.platforms.instagramReels.caption || !pack.platforms.linkedin.post) {
+        throw new Error('Export pack missing platform copy');
+      }
+      if (!pack.platforms.xThread.posts.length || pack.platforms.xThread.posts.some(p => p.length > 280)) {
+        throw new Error('Export pack X thread exceeded 280-character limit');
+      }
+      const stat = await fs.stat(pack.markdownPath);
+      if (!stat.isFile() || stat.size < 100) throw new Error('Export pack Markdown file was not written');
+    } finally {
+      await db.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  async testMCPServer() {
+    const fs = require('fs').promises;
+    const os = require('os');
+    const { YouTubeAutomationMCPServer } = require('./mcp/server');
+
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-mcp-'));
+    const db = new Database({ dbPath: path.join(dir, 'mcp.db') });
+    await db.initialize();
+    try {
+      const server = new YouTubeAutomationMCPServer({ db });
+      const initRes = await server.handleMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+      if (!initRes?.result?.serverInfo?.name) throw new Error('MCP initialize failed');
+
+      const toolsRes = await server.handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+      const toolNames = toolsRes.result.tools.map(t => t.name);
+      for (const required of ['get_pipeline_status', 'list_channel_recipes', 'ingest_source_url', 'build_export_pack', 'get_run_receipt', 'list_opportunities']) {
+        if (!toolNames.includes(required)) throw new Error(`MCP server missing tool: ${required}`);
+      }
+
+      const recipeRes = await server.handleMessage({
+        jsonrpc: '2.0', id: 3, method: 'tools/call',
+        params: { name: 'list_channel_recipes', arguments: {} }
+      });
+      const parsed = JSON.parse(recipeRes.result.content[0].text);
+      if (!Array.isArray(parsed.recipes) || parsed.recipes.length < 5) {
+        throw new Error('MCP list_channel_recipes returned invalid payload');
+      }
+
+      const resList = await server.handleMessage({ jsonrpc: '2.0', id: 4, method: 'resources/list', params: {} });
+      if (!resList.result.resources.some(r => r.uri === 'yaa://recipes')) {
+        throw new Error('MCP resources/list missing yaa://recipes');
+      }
+
+      // Verify backwards-compatible shim exists
+      const shim = require('./agents/content-strategy-agent-mcp');
+      if (typeof shim.startMCPServer !== 'function') throw new Error('Legacy MCP shim missing startMCPServer');
+    } finally {
+      await db.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  async testOpportunityRadar() {
+    const fs = require('fs').promises;
+    const os = require('os');
+    const { OpportunityRadarService } = require('./utils/opportunity-radar-service');
+
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-radar-'));
+    const db = new Database({ dbPath: path.join(dir, 'radar.db') });
+    await db.initialize();
+    try {
+      await db.saveChannelStrategy({
+        objective: 'Build an engineering history channel',
+        audience: 'Engineering enthusiasts',
+        contentPillars: ['Forgotten engineering projects', 'Bridges and aviation'],
+        status: 'active'
+      });
+
+      const fakeYouTube = {
+        search: {
+          list: async () => ({
+            data: {
+              items: [
+                { id: { videoId: 'v1' } },
+                { id: { videoId: 'v2' } },
+                { id: { videoId: 'v3' } },
+                { id: { videoId: 'v4' } }
+              ]
+            }
+          })
+        },
+        videos: {
+          list: async () => ({
+            data: {
+              items: [
+                { id: 'v1', snippet: { title: 'Normal video 1', channelTitle: 'EngPeer', publishedAt: new Date(Date.now() - 5 * 86400000).toISOString() }, statistics: { viewCount: '20000', likeCount: '800', commentCount: '50' } },
+                { id: 'v2', snippet: { title: 'Normal video 2', channelTitle: 'EngPeer', publishedAt: new Date(Date.now() - 8 * 86400000).toISOString() }, statistics: { viewCount: '22000', likeCount: '900', commentCount: '60' } },
+                { id: 'v3', snippet: { title: 'Normal video 3', channelTitle: 'EngPeer', publishedAt: new Date(Date.now() - 12 * 86400000).toISOString() }, statistics: { viewCount: '24000', likeCount: '950', commentCount: '70' } },
+                { id: 'v4', snippet: { title: 'Forgotten Bridge Engineering Secret', channelTitle: 'EngPeer', publishedAt: new Date(Date.now() - 4 * 86400000).toISOString() }, statistics: { viewCount: '165000', likeCount: '9100', commentCount: '600' } }
+              ]
+            }
+          })
+        }
+      };
+
+      const radar = new OpportunityRadarService(db, null, { youtubeClient: fakeYouTube });
+      const scan = await radar.scan({ force: true, competitorChannelIds: ['UC_PEER_1'] });
+      if (scan.opportunities.length !== 1) throw new Error(`Expected 1 outlier opportunity, got ${scan.opportunities.length}`);
+      const opp = scan.opportunities[0];
+      if (!opp.outlierMultiplier || opp.outlierMultiplier < 6) {
+        throw new Error(`Expected >= 6x outlier multiplier, got ${opp.outlierMultiplier}`);
+      }
+      if (!opp.missingSignals.includes('competition_density')) {
+        throw new Error('Missing competition signal must be explicitly reported, never invented');
+      }
+
+      // Must fail without explicit confirmation
+      let rejected = false;
+      try { await radar.approveOpportunity(opp.id, {}); } catch (_e) { rejected = true; }
+      if (!rejected) throw new Error('Opportunity approval must require confirmed: true');
+
+      const approved = await radar.approveOpportunity(opp.id, { confirmed: true });
+      if (approved.status !== 'approved' || !approved.promotedIdeaId) {
+        throw new Error('Approved opportunity did not promote to editorial backlog');
+      }
+      const forPlanning = await radar.getApprovedOpportunitiesForPlanning();
+      if (forPlanning.length !== 1 || forPlanning[0].id !== opp.id) {
+        throw new Error('Approved opportunity not surfaced for Autonomous Operator planning');
+      }
+    } finally {
+      await db.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  async testLocalizationDubbingStudio() {
+    const fs = require('fs').promises;
+    const os = require('os');
+    const { LocalizationDubbingService } = require('./utils/localization-dubbing-service');
+    const { checkFFmpeg, runFFmpeg } = require('./utils/ffmpeg');
+
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-loc-'));
+    const db = new Database({ dbPath: path.join(dir, 'loc.db') });
+    await db.initialize();
+    try {
+      const sourceVideo = path.join(dir, 'source.mp4');
+      const hasFFmpeg = await checkFFmpeg();
+      if (hasFFmpeg) {
+        await runFFmpeg([
+          '-y', '-f', 'lavfi', '-i', 'color=c=#1e293b:s=320x180:r=24:d=2',
+          '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2',
+          '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', sourceVideo
+        ]);
+      }
+
+      const prodId = 'loc_prod_1';
+      const prod = {
+        id: prodId, status: 'published',
+        strategy: { topic: 'Concorde Engineering', contentType: 'story' },
+        script: { title: 'Why Concorde Ended', fullScript: 'Only twenty Concordes were built.' },
+        seo: { title: 'Why Concorde Ended', description: 'Archival engineering breakdown.', tags: ['concorde', 'aviation'] },
+        assets: { finalVideo: { path: hasFFmpeg ? sourceVideo : null, simulated: false, duration: 4 } },
+        timeline: {}
+      };
+      await db.saveProductionData(prod);
+      await db.saveProductionSnapshot(prod);
+      await db.replaceProductionScenes(prodId, [{
+        id: 'sc1', position: 0, label: 'Hook', duration: 4,
+        scriptText: 'Only twenty Concordes were built.', prompt: 'Concorde runway',
+        narrationStatus: 'current', status: 'ready'
+      }]);
+      const sched = await db.saveScheduleEntry({
+        productionId: prodId, title: prod.seo.title,
+        publishTime: new Date().toISOString(), status: 'scheduled',
+        priority: 50, metadata: {}
+      });
+      await db.updateScheduleEntry({
+        ...sched,
+        status: 'published',
+        youtubeId: 'YT_LOC_123',
+        youtubeUrl: 'https://youtu.be/YT_LOC_123',
+        publishedAt: new Date().toISOString()
+      });
+
+      const mockAI = {
+        client: true, providerName: 'MockAI', model: 'mock-translator',
+        generateText: async () => JSON.stringify({
+          translatedTitle: 'Por qué terminó el Concorde',
+          translatedDescription: 'Análisis histórico de ingeniería.',
+          translatedTags: ['concorde', 'aviacion'],
+          scenes: [{ sceneId: 'sc1', translatedText: 'Solo se construyeron veinte Concordes.' }]
+        })
+      };
+      const mockVideoGen = {
+        lastNarrationResult: null,
+        generateTTSAudio: async (_text, outPath) => {
+          if (hasFFmpeg) {
+            await runFFmpeg(['-y', '-f', 'lavfi', '-i', 'sine=frequency=330:duration=2', '-c:a', 'libmp3lame', outPath]);
+          } else {
+            await fs.writeFile(outPath, Buffer.alloc(1024, 2));
+          }
+          mockVideoGen.lastNarrationResult = { status: 'ready', path: outPath, provider: 'local_tts', model: 'kokoro', simulated: false };
+          return outPath;
+        },
+        isUsableAudioFile: async () => true
+      };
+      let updatedLocalizations = null;
+      let uploadedCaptionLang = null;
+      const mockYouTube = {
+        videos: {
+          list: async () => ({ data: { items: [{ id: 'YT_LOC_123', localizations: {} }] } }),
+          update: async ({ requestBody }) => { updatedLocalizations = requestBody.localizations; return { data: {} }; }
+        },
+        captions: {
+          insert: async ({ requestBody }) => { uploadedCaptionLang = requestBody.snippet.language; return { data: { id: 'cap_es_1' } }; }
+        }
+      };
+
+      const service = new LocalizationDubbingService(db, mockAI, mockVideoGen, null, {
+        dataRoot: path.join(dir, 'localizations'),
+        youtubeClient: mockYouTube
+      });
+      const loc = await service.createLocalization(prodId, { languageCode: 'es', generateDub: true });
+      if (loc.languageCode !== 'es' || !loc.captionsSrtPath || !loc.dubbedAudioPath) {
+        throw new Error('Localization package did not create translated captions and dubbed audio');
+      }
+      if (hasFFmpeg && !loc.dubbedVideoPath) {
+        throw new Error('Localization package did not mux standalone dubbed MP4');
+      }
+      if (!loc.handoffNotes?.includes('studio.youtube.com')) {
+        throw new Error('Missing YouTube Studio multi-audio handoff checklist');
+      }
+
+      // Cannot publish before separate human approval
+      let blocked = false;
+      try { await service.publishLocalization(loc.id, { confirmed: true }); } catch (_e) { blocked = true; }
+      if (!blocked) throw new Error('Unapproved localization must not publish');
+
+      const approved = await service.approveLocalization(loc.id, { confirmed: true });
+      if (approved.status !== 'approved') throw new Error('Localization approval failed');
+
+      const published = await service.publishLocalization(loc.id, { confirmed: true });
+      if (published.status !== 'published' || !updatedLocalizations?.es || uploadedCaptionLang !== 'es') {
+        throw new Error('Localized metadata and caption publishing failed');
+      }
+    } finally {
+      await db.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  async testFeedSimulatorReceiptsAndDemo() {
+    const { YouTubeAutomationAgent } = require('./index');
+    const { parseArgs } = require('./bin/cli');
+
+    const parsedCli = parseArgs(['create', 'Why Concorde failed', '--short', '--recipe', 'faceless-history']);
+    if (parsedCli.command !== 'create' || !parsedCli.flags.short || parsedCli.flags.recipe !== 'faceless-history') {
+      throw new Error('CLI argument parser failed');
+    }
+
+    // Boot full agent in isolated interactive Demo Mode
+    const agent = new YouTubeAutomationAgent({ demoMode: true });
+    const ok = await agent.initialize();
+    if (!ok || !agent.demoMode || agent.setupRequired) {
+      throw new Error('Demo sandbox failed to initialize cleanly');
+    }
+
+    try {
+      const opps = await agent.radar.listOpportunities();
+      if (opps.length < 2) throw new Error('Demo sandbox did not seed outlier opportunities');
+
+      const feed = await agent.feedSimulator.simulateFeed('demo_prod_concorde', { includeLive: false });
+      if (feed.competitorSource !== 'layout_preview_only' || feed.competitors.length < 3) {
+        throw new Error('Feed simulator fallback layout failed');
+      }
+
+      const receipt = await agent.receipts.buildReceipt('demo_prod_concorde');
+      if (!receipt.svg.includes('<svg') || !receipt.svg.includes('RUN RECEIPT') || receipt.xPost.length > 280) {
+        throw new Error('Run Receipt SVG or X post output is invalid');
+      }
+
+      const pack = await agent.exportPack.buildExportPack('demo_prod_concorde', { writeFiles: false });
+      if (!pack.platforms.tiktok || !pack.platforms.xThread) {
+        throw new Error('Demo export pack failed');
+      }
+
+      // Verify HTTP endpoints live on an ephemeral loopback port in Demo Mode
+      const server = await new Promise(resolve => {
+        const s = agent.app.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      try {
+        const base = `http://127.0.0.1:${server.address().port}`;
+        const dashRes = await fetch(`${base}/api/dashboard`).then(r => r.json());
+        if (!dashRes.system?.demoMode || !dashRes.recipes?.length || !dashRes.opportunities?.length) {
+          throw new Error('Demo /api/dashboard missing demoMode, recipes, or opportunities');
+        }
+        const svgRes = await fetch(`${base}/api/content/demo_prod_concorde/receipt.svg`);
+        const svgBody = await svgRes.text();
+        if (svgRes.status !== 200 || !svgBody.includes('<svg')) {
+          throw new Error('GET /api/content/:id/receipt.svg failed');
+        }
+        const feedRes = await fetch(`${base}/api/content/demo_prod_concorde/feed-preview`).then(r => r.json());
+        if (!feedRes.success || !feedRes.result?.targetVideo) {
+          throw new Error('GET /api/content/:id/feed-preview failed');
+        }
+        const blockedPublish = await fetch(`${base}/publish/demo_prod_concorde`, { method: 'POST' });
+        if (blockedPublish.status !== 403) {
+          throw new Error(`Demo mode must block live /publish with 403, got ${blockedPublish.status}`);
+        }
+      } finally {
+        await new Promise(resolve => server.close(resolve));
+      }
+    } finally {
+      await agent.db?.close().catch(() => {});
+      if (agent.demoAssetsDir) {
+        const fs = require('fs').promises;
+        await fs.rm(path.dirname(agent.demoAssetsDir), { recursive: true, force: true }).catch(() => {});
+      }
+    }
   }
 }
 

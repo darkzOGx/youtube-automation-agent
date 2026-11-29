@@ -24,6 +24,7 @@
         <button class="nav-item active" data-view="overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7.5" height="9.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="5.5" rx="1.5"/><rect x="13.5" y="11.5" width="7.5" height="9.5" rx="1.5"/><rect x="3" y="15.5" width="7.5" height="5.5" rx="1.5"/></svg> Overview</button>
         <button class="nav-item" data-view="operator"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1 2.1"/></svg> Autonomous operator</button>
         <button class="nav-item" data-view="pipeline"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h10M4 12h16M4 18h7"/><circle cx="17.5" cy="6" r="2"/><circle cx="14.5" cy="18" r="2"/></svg> Pipeline <b id="review-badge" class="badge hidden">0</b></button>
+        <button class="nav-item" data-view="radar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="M12 12l6.4-6.4"/></svg> Outlier radar <b id="radar-badge" class="badge hidden">0</b></button>
         <button class="nav-item" data-view="calendar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="16.5" rx="2"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4M7.5 13.5h3v3h-3z"/></svg> Calendar & ideas</button>
         <button class="nav-item" data-view="analytics"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 20.5h17"/><path d="M6.5 20V11M11 20V4.5M15.5 20v-7M20 20V8.5"/></svg> Analytics</button>
         <button class="nav-item" data-view="engagement"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 01-9.1 8.4 9 9 0 01-3.8-.9L3 20l1-4.9A8.4 8.4 0 1121 11.5z"/><path d="M8 10h8M8 13.5h5"/></svg> Engagement</button>
@@ -50,6 +51,8 @@
 
       <div id="loading" class="loading-bar"></div>
       <div id="toast" class="toast hidden" role="status"></div>
+      <div id="demo-banner" class="demo-banner hidden"><div><strong>Interactive Sandbox Demo</strong><p>Exploring an isolated temporary database with sample assets. Review Studio, Feed Simulator, Run Receipts, Export Packs, Localization, and Outlier Radar are live—YouTube publishing is disabled.</p></div><code>npm run walkthrough</code></div>
+      <div id="local-banner" class="local-banner hidden"><div><strong>Local Studio Mode (No YouTube OAuth required)</strong><p>Generate real MP4s, kinetic Shorts, Export Packs, and Dubs right on your machine. Connect YouTube anytime when you are ready to auto-upload.</p></div><code>npm run walkthrough</code></div>
 
       <section id="overview-view" class="view active">
         <div id="setup-banner" class="setup-banner hidden"><div><strong>Finish setup to activate your agents</strong><p>The operator console is ready, but generation and publishing stay disabled until credentials are configured.</p></div><code>npm run walkthrough</code></div>
@@ -123,6 +126,27 @@
       <section id="pipeline-view" class="view">
         <div class="section-intro"><div><h2>Content pipeline</h2><p>Every generated video, its real state, and the next available action.</p></div><select id="pipeline-filter"><option value="all">All content</option><option value="needs_review">Needs review</option><option value="needs_attention">Needs attention</option><option value="approved">Approved</option><option value="published">Published</option></select></div>
         <div id="pipeline-list" class="pipeline-list"></div>
+      </section>
+
+      <section id="radar-view" class="view">
+        <div class="section-intro">
+          <div><h2>Content Opportunity Radar</h2><p>Find competitor outliers (2.5x–10x above channel median), audience-requested topics, and search demand—nothing enters Autonomous Operator planning until you approve it.</p></div>
+          <div class="radar-toolbar">
+            <select id="radar-filter" aria-label="Filter opportunities">
+              <option value="all">All opportunities</option>
+              <option value="discovered">Awaiting review</option>
+              <option value="approved">Approved for planning</option>
+              <option value="dismissed">Dismissed</option>
+            </select>
+          </div>
+        </div>
+        <form id="radar-scan-form" class="panel radar-scan-bar">
+          <label><span>Search demand query <small>(optional)</small></span><input name="query" maxlength="100" placeholder="e.g., forgotten engineering projects"></label>
+          <label><span>Competitor channel IDs <small>(comma-separated, optional)</small></span><input name="competitorChannelIds" placeholder="Uses COMPETITOR_CHANNELS if blank"></label>
+          <button id="radar-scan-button" type="submit" class="button primary">Scan outliers</button>
+        </form>
+        <div id="radar-notes" class="callout hidden"></div>
+        <div id="radar-list" class="radar-grid"></div>
       </section>
 
       <section id="calendar-view" class="view">
@@ -292,10 +316,22 @@
   <dialog id="generate-dialog" class="dialog">
     <form id="generate-form" method="dialog">
       <div class="dialog-heading"><div><p class="eyebrow">NEW GENERATION JOB</p><h2>Create a video</h2></div><button type="button" class="close-button" data-close>×</button></div>
+      <div class="recipe-section">
+        <span class="field-caption">One-click viral channel recipes</span>
+        <div id="recipe-picker" class="recipe-pills"></div>
+        <input type="hidden" name="recipeId" value="">
+      </div>
+      <div class="ingest-row">
+        <label class="grow"><span>From GitHub Repo, Blog, or Article URL <small>optional — extracts topic &amp; verified source</small></span><input id="ingest-url-input" type="url" placeholder="https://github.com/owner/repo or https://blog.example.com/post"></label>
+        <button id="ingest-url-button" type="button" class="button secondary small">Ingest URL</button>
+      </div>
+      <div id="ingest-preview" class="ingest-preview hidden"></div>
       <label><span>Topic <small>optional—leave blank for agent selection</small></span><input name="topic" maxlength="200" placeholder="How small teams can automate repetitive work"></label>
       <div class="form-grid two">
         <label><span>Format</span><select name="style"><option value="explainer">Explainer</option><option value="tutorial">Tutorial</option><option value="list">List</option><option value="review">Review</option><option value="story">Story</option></select></label>
         <label><span>Length</span><select name="length"><option value="short">Short · 2–4 min</option><option value="medium" selected>Medium · 8–12 min</option><option value="long">Long · 15–20 min</option></select></label>
+        <label><span>Caption style</span><select name="captionStyle"><option value="kinetic-pop">Kinetic Pop (Shorts)</option><option value="karaoke-bold">Karaoke Bold</option><option value="clean-bottom">Clean Editorial</option><option value="classic-srt">Classic SRT</option></select></label>
+        <label><span>Local motion</span><select name="motionEffect"><option value="kenburns" selected>Ken Burns zoom &amp; pan</option><option value="static">Static crossfade</option></select></label>
       </div>
       <p class="callout">Generation runs in the background. You can follow each stage and cancel between stages.</p>
       <div class="form-actions"><button type="submit" class="button primary">Start generation</button><button type="button" class="button ghost" data-close>Cancel</button></div>

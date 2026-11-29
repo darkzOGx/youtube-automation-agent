@@ -288,21 +288,26 @@ class ContentStrategyAgent {
     const approvedLearnings = this.db.listLearningRecommendations
       ? await this.db.listLearningRecommendations({ status: 'approved', limit: 10 })
       : [];
+    const approvedOpportunities = this.db.listContentOpportunities
+      ? await this.db.listContentOpportunities({ status: 'approved', limit: 5 })
+      : [];
     const signals = this.trendingTopics.slice(0, 15).map(item => ({
       topic: item.topic,
       score: Number(item.score || 0),
       sources: [...new Set(item.sources || [])],
       evidence: item.evidence || []
     }));
+    const opportunitySources = approvedOpportunities.flatMap(opp => opp.provenance || []).filter(source => source?.url);
     const sourceCatalog = [...new Map(
-      signals.flatMap(signal => signal.evidence || []).map(source => [source.url, source])
+      [...signals.flatMap(signal => signal.evidence || []), ...opportunitySources].map(source => [source.url, source])
     ).values()].slice(0, 30);
     const signalSources = new Set(signals.flatMap(signal => signal.sources));
     const researchSources = [
       ...(signalSources.has('trending') ? ['YouTube most-popular videos'] : []),
       ...(signalSources.has('competitor') ? ['Configured competitor channels'] : []),
       ...(recentRows.length ? ['Channel content history'] : []),
-      ...(approvedLearnings.length ? ['Operator-approved channel performance learnings'] : [])
+      ...(approvedLearnings.length ? ['Operator-approved channel performance learnings'] : []),
+      ...(approvedOpportunities.length ? ['Operator-approved Opportunity Radar topics'] : [])
     ];
     const research = {
       generatedAt: new Date().toISOString(),
@@ -317,6 +322,14 @@ class ContentStrategyAgent {
         rationale: item.rationale,
         confidence: item.confidence,
         proposedChange: item.proposedChange
+      })),
+      approvedOpportunities: approvedOpportunities.map(item => ({
+        id: item.id,
+        topic: item.topic,
+        angle: item.angle,
+        sourceType: item.sourceType,
+        outlierMultiplier: item.outlierMultiplier,
+        sourceUrl: item.sourceUrl
       }))
     };
 

@@ -1,0 +1,16 @@
+{
+  "name": "youtube-automation-agent",
+  "version": "2.13.0",
+  "description": "MCP server for YouTube Automation Agent — inspect pipeline status, apply viral channel recipes, ingest URLs/GitHub repos, propose kinetic-captioned Shorts, build multi-platform export packs, check outlier opportunities, and export truthful Run Receipts.",
+  "license": "MIT",
+  "server": {
+    "command": "node",
+    "args": ["mcp/server.js"]
+  },
+  "mcpServers": {
+    "youtube-automation-agent": {
+      "command": "node",
+      "args": ["mcp/server.js"]
+    }
+  }
+}

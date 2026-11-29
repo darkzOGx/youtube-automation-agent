@@ -2,6 +2,12 @@ const fs = require('fs').promises;
 const path = require('path');
 const { runFFmpeg } = require('./ffmpeg');
 const { Logger } = require('./logger');
+const {
+  isValidCaptionStyle,
+  buildBurnFilter,
+  writeCaptionArtifacts,
+  buildSRT
+} = require('./kinetic-captions-service');
 
 const LAYOUTS = new Set(['blur', 'crop', 'stacked']);
 
@@ -17,15 +23,6 @@ function truncate(value, maximum) {
   const normalized = String(value || '').replace(/\s+/g, ' ').trim();
   if (normalized.length <= maximum) return normalized;
   return `${normalized.slice(0, Math.max(0, maximum - 1)).trim()}…`;
-}
-
-function srtTime(seconds) {
-  const milliseconds = Math.max(0, Math.round(Number(seconds || 0) * 1000));
-  const hours = Math.floor(milliseconds / 3600000);
-  const minutes = Math.floor((milliseconds % 3600000) / 60000);
-  const secs = Math.floor((milliseconds % 60000) / 1000);
-  const millis = milliseconds % 1000;
-  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')},${String(millis).padStart(3, '0')}`;
 }
 
 class ShortsRepurposingService {
@@ -79,6 +76,7 @@ class ShortsRepurposingService {
         startSeconds: window.startSeconds,
         duration: window.duration,
         layout: position === 1 ? 'crop' : position === 2 ? 'stacked' : 'blur',
+        captionStyle: isValidCaptionStyle(input.captionStyle) ? input.captionStyle : 'kinetic-pop',
         rationale: `Selected from ${window.scenes.map(scene => scene.label).join(', ')} as a self-contained vertical excerpt.`,
         status: 'proposed',
         publishTime: new Date(baseTime.getTime() + position * 86400000).toISOString(),
@@ -147,6 +145,12 @@ class ShortsRepurposingService {
       if (!LAYOUTS.has(input.layout)) throw new Error('Short layout must be blur, crop, or stacked');
       changes.layout = input.layout;
     }
+    if (input.captionStyle !== undefined) {
+      if (!isValidCaptionStyle(input.captionStyle)) {
+        throw new Error('Short caption style must be kinetic-pop, karaoke-bold, clean-bottom, or classic-srt');
+      }
+      changes.captionStyle = input.captionStyle;
+    }
     if (input.publishTime !== undefined) {
       const date = new Date(input.publishTime);
       if (Number.isNaN(date.getTime())) throw new Error('Short publish time is invalid');
@@ -156,7 +160,7 @@ class ShortsRepurposingService {
       if (!['private', 'unlisted', 'public'].includes(input.privacyStatus)) throw new Error('Short privacy is invalid');
       changes.privacyStatus = input.privacyStatus;
     }
-    if (clip.status === 'rendered' && Object.keys(changes).some(key => ['layout'].includes(key))) {
+    if (clip.status === 'rendered' && Object.keys(changes).some(key => ['layout', 'captionStyle'].includes(key))) {
       changes.status = 'proposed';
       changes.outputPath = null;
       changes.captionsPath = null;
@@ -180,12 +184,18 @@ class ShortsRepurposingService {
     const directory = path.join(this.dataRoot, productionId);
     await fs.mkdir(directory, { recursive: true });
     const outputPath = path.join(directory, `${clip.id}.mp4`);
-    const captionsPath = path.join(directory, `${clip.id}.srt`);
-    await fs.writeFile(captionsPath, this.buildCaptions(sourceScenes, clip.duration), 'utf8');
+    const captionStyle = isValidCaptionStyle(clip.captionStyle) ? clip.captionStyle : 'kinetic-pop';
+    const captionArtifacts = await writeCaptionArtifacts(
+      sourceScenes,
+      clip.duration,
+      path.join(directory, clip.id),
+      { styleId: captionStyle, width: this.width, height: this.height }
+    );
+    const captionsPath = captionArtifacts.srtPath;
     await this.db.updateShortClip(clip.id, { status: 'rendering', error: null });
 
     try {
-      const filter = this.videoFilter(clip.layout, captionsPath);
+      const filter = this.videoFilter(clip.layout, captionArtifacts.burnPath, captionStyle);
       await this.runFFmpeg([
         '-y', '-ss', String(clip.startSeconds), '-i', sourceVideo, '-t', String(clip.duration),
         '-filter_complex', filter, '-map', '[shortv]', '-map', '0:a:0?',
@@ -196,7 +206,7 @@ class ShortsRepurposingService {
       const stats = await fs.stat(outputPath);
       if (!stats.isFile() || stats.size <= 0) throw new Error('FFmpeg returned an empty Short');
       return this.db.updateShortClip(clip.id, {
-        status: 'rendered', outputPath, captionsPath, error: null,
+        status: 'rendered', outputPath, captionsPath, captionStyle, error: null,
         renderedAt: new Date().toISOString()
       });
     } catch (error) {
@@ -205,12 +215,8 @@ class ShortsRepurposingService {
     }
   }
 
-  videoFilter(layout, captionsPath) {
-    const escapedCaptions = path.resolve(captionsPath)
-      .replaceAll('\\', '/')
-      .replace(':', '\\:')
-      .replaceAll("'", "\\'");
-    const subtitles = `subtitles='${escapedCaptions}':force_style='FontName=Arial,FontSize=18,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=1,Alignment=2,MarginV=170'`;
+  videoFilter(layout, captionsPath, captionStyle = 'kinetic-pop') {
+    const subtitles = buildBurnFilter(captionsPath, captionStyle);
     if (layout === 'crop') {
       return `[0:v]scale=${this.width}:${this.height}:force_original_aspect_ratio=increase,crop=${this.width}:${this.height},${subtitles},fps=30,format=yuv420p[shortv]`;
     }
@@ -229,19 +235,7 @@ class ShortsRepurposingService {
   }
 
   buildCaptions(scenes, duration) {
-    const chunks = [];
-    for (const scene of scenes) {
-      const words = String(scene.scriptText || scene.label || '').trim().split(/\s+/).filter(Boolean);
-      for (let index = 0; index < words.length; index += 7) chunks.push(words.slice(index, index + 7).join(' '));
-    }
-    if (!chunks.length) chunks.push('Watch the full video for more.');
-    const segment = Number(duration || 1) / chunks.length;
-    return chunks.map((text, index) => {
-      const start = index * segment;
-      const end = Math.min(Number(duration || 1), (index + 1) * segment);
-      const captionEnd = Math.min(Number(duration || 1), Math.max(start + 0.5, end));
-      return `${index + 1}\n${srtTime(start)} --> ${srtTime(captionEnd)}\n${text}\n`;
-    }).join('\n');
+    return buildSRT(scenes, duration, { styleId: 'classic-srt' });
   }
 
   async approve(productionId, clipId, input = {}) {

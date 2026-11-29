@@ -132,6 +132,59 @@ const AI_PROVIDER_GUIDE = {
       credentials.aiProvider = { provider: 'minimax', apiKey, model };
     },
     validationCreds: (apiKey, model) => ({ aiProvider: { provider: 'minimax', apiKey, model } })
+  },
+  ollama: {
+    label: 'Ollama (100% Local & Free) — run Llama, Qwen, Gemma, or Mistral on your own machine',
+    keyUrl: 'https://ollama.com/download',
+    keyHint: 'local server URL or "ollama" (no API key needed)',
+    instructions: [
+      'Install Ollama from https://ollama.com/download',
+      'Run: ollama pull llama3.3',
+      'Press enter or enter "ollama" — no cloud API key required'
+    ],
+    models: [...PROVIDERS.ollama.models],
+    defaultModel: PROVIDERS.ollama.defaultModel,
+    covers: '100% local scripts ($0/mo — pair with Kokoro/Edge-TTS + Pexels for a zero-cost stack)',
+    save(credentials, apiKey, model) {
+      const baseURL = /^https?:\/\//i.test(String(apiKey || '').trim())
+        ? String(apiKey).trim()
+        : (process.env.OLLAMA_BASE_URL || PROVIDERS.ollama.baseURL);
+      credentials.aiProvider = { provider: 'ollama', apiKey: 'ollama', baseURL, model };
+    },
+    validationCreds: (apiKey, model) => ({
+      aiProvider: {
+        provider: 'ollama',
+        apiKey: 'ollama',
+        baseURL: /^https?:\/\//i.test(String(apiKey || '').trim()) ? String(apiKey).trim() : PROVIDERS.ollama.baseURL,
+        model
+      }
+    })
+  },
+  local_llm: {
+    label: 'Local OpenAI-Compatible (LM Studio / vLLM / llama.cpp) — $0 local inference',
+    keyUrl: 'https://lmstudio.ai',
+    keyHint: 'server URL like http://127.0.0.1:1234/v1',
+    instructions: [
+      'Start LM Studio, vLLM, or llama.cpp OpenAI-compatible server',
+      'Paste the base URL (default: http://127.0.0.1:1234/v1)'
+    ],
+    models: [...PROVIDERS.local_llm.models],
+    defaultModel: PROVIDERS.local_llm.defaultModel,
+    covers: '100% local scripts via any OpenAI-compatible endpoint',
+    save(credentials, apiKey, model) {
+      const baseURL = /^https?:\/\//i.test(String(apiKey || '').trim())
+        ? String(apiKey).trim()
+        : (process.env.LOCAL_LLM_BASE_URL || PROVIDERS.local_llm.baseURL);
+      credentials.aiProvider = { provider: 'local_llm', apiKey: 'local-llm', baseURL, model };
+    },
+    validationCreds: (apiKey, model) => ({
+      aiProvider: {
+        provider: 'local_llm',
+        apiKey: 'local-llm',
+        baseURL: /^https?:\/\//i.test(String(apiKey || '').trim()) ? String(apiKey).trim() : PROVIDERS.local_llm.baseURL,
+        model
+      }
+    })
   }
 };
 

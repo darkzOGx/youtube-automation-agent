@@ -5,7 +5,13 @@ const ui = {
   toastTimer: null,
   retentionSnapshotId: null,
   engagementVideoId: null,
-  engagementDetail: null
+  engagementDetail: null,
+  ingestedContext: null,
+  feedTheme: 'dark',
+  feedLayout: 'desktop',
+  activeExportTab: 'tiktok',
+  lastReceipt: null,
+  lastExportPack: null
 };
 
 const $ = selector => document.querySelector(selector);
@@ -116,15 +122,28 @@ function renderDashboard() {
 
   $('#brand-name').textContent = state.profile?.channel_name || 'Automation Studio';
   $('#setup-banner').classList.toggle('hidden', !state.system.setupRequired);
-  $('#system-label').textContent = state.system.setupRequired
-    ? 'Setup required'
-    : state.system.automationPaused ? 'Automation paused' : `${state.system.agents.length} agents online`;
-  $('#system-dot').classList.toggle('online', state.system.initialized && !state.system.automationPaused && !state.system.setupRequired);
+  $('#demo-banner')?.classList.toggle('hidden', !state.system.demoMode);
+  $('#local-banner')?.classList.toggle('hidden', !state.system.localOnlyMode);
+  $('#system-label').textContent = state.system.demoMode
+    ? 'Demo sandbox'
+    : state.system.setupRequired
+      ? 'Setup required'
+      : state.system.localOnlyMode
+        ? 'Local studio ready'
+        : state.system.automationPaused ? 'Automation paused' : `${state.system.agents.length} agents online`;
+  $('#system-dot').classList.toggle('online', state.system.demoMode || (state.system.initialized && !state.system.automationPaused && !state.system.setupRequired));
   $('#automation-toggle').textContent = state.system.automationPaused ? 'Resume automation' : 'Pause automation';
-  $('#automation-toggle').disabled = state.system.setupRequired;
-  $('#generate-button').disabled = state.system.setupRequired;
+  $('#automation-toggle').disabled = state.system.setupRequired || state.system.demoMode;
+  $('#generate-button').disabled = state.system.setupRequired || state.system.demoMode;
   $('#review-badge').textContent = reviews.length;
   $('#review-badge').classList.toggle('hidden', reviews.length === 0);
+
+  const pendingOpps = (state.opportunities || []).filter(item => item.status === 'discovered');
+  const radarBadge = $('#radar-badge');
+  if (radarBadge) {
+    radarBadge.textContent = pendingOpps.length;
+    radarBadge.classList.toggle('hidden', pendingOpps.length === 0);
+  }
 
   $('#stat-review').textContent = reviews.length;
   $('#stat-scheduled').textContent = scheduled.length;
@@ -136,6 +155,8 @@ function renderDashboard() {
   renderSchedule(state.schedule.slice(0, 5), '#next-schedule');
   renderNotifications(state.notifications, state.events);
   renderPipeline(state.pipeline);
+  renderRadar(state.opportunities || []);
+  renderRecipePicker(state.recipes || []);
   renderCalendar(state.schedule);
   renderIdeas(state.ideas);
   renderAnalytics(state.analytics, state.learning);
@@ -834,6 +855,7 @@ function switchView(view) {
     overview: ['OPERATOR OVERVIEW', 'Know what happens next.'],
     operator: ['AUTONOMOUS OPERATOR', 'Give YouTube Automation Agent the strategy.'],
     pipeline: ['CONTENT OPERATIONS', 'From idea to published.'],
+    radar: ['OUTLIER RADAR', 'Find proven demand before producing.'],
     calendar: ['EDITORIAL PLANNING', 'Plan before you generate.'],
     analytics: ['PERFORMANCE', 'Turn results into the next move.'],
     engagement: ['AUDIENCE ENGAGEMENT', 'Talk with the people watching.'],
@@ -1022,6 +1044,12 @@ function renderShortsStudio(item) {
           <label><span>Tags</span><input data-short-field="tags" value="${escapeHTML((clip.tags || []).join(', '))}" ${locked ? 'disabled' : ''}></label>
           <div class="form-grid two">
             <label><span>Vertical layout</span><select data-short-field="layout" ${locked ? 'disabled' : ''}><option value="blur" ${clip.layout === 'blur' ? 'selected' : ''}>Blurred canvas</option><option value="crop" ${clip.layout === 'crop' ? 'selected' : ''}>Center crop</option><option value="stacked" ${clip.layout === 'stacked' ? 'selected' : ''}>Stacked focus</option></select></label>
+            <label><span>Kinetic captions</span><select data-short-field="captionStyle" ${locked ? 'disabled' : ''}>${(item.captionStyles || [
+              { id: 'kinetic-pop', name: 'Kinetic Pop (Shorts)' },
+              { id: 'karaoke-bold', name: 'Karaoke Bold' },
+              { id: 'clean-bottom', name: 'Clean Editorial' },
+              { id: 'classic-srt', name: 'Classic SRT' }
+            ]).map(style => `<option value="${escapeHTML(style.id)}" ${(clip.captionStyle || 'kinetic-pop') === style.id ? 'selected' : ''}>${escapeHTML(style.name)}</option>`).join('')}</select></label>
             <label><span>Publish time</span><input data-short-field="publishTime" type="datetime-local" value="${toLocalInput(clip.publishTime)}" ${locked ? 'disabled' : ''}></label>
             <label><span>Privacy</span><select data-short-field="privacyStatus" ${locked ? 'disabled' : ''}><option value="private" ${clip.privacyStatus === 'private' ? 'selected' : ''}>Private</option><option value="unlisted" ${clip.privacyStatus === 'unlisted' ? 'selected' : ''}>Unlisted</option><option value="public" ${clip.privacyStatus === 'public' ? 'selected' : ''}>Public</option></select></label>
           </div>
@@ -1069,6 +1097,10 @@ async function openContent(productionId) {
         </div>
         ${renderSceneEditor(item, canReview)}
         ${renderShortsStudio(item)}
+        ${renderFeedSimulatorPanel(item)}
+        ${renderRunReceiptPanel(item)}
+        ${renderExportPackPanel(item)}
+        ${renderLocalizationPanel(item)}
         ${renderDiscoverabilityPanel(item)}
         ${renderProvenanceEditor(item.provenance, canReview)}
           <div class="form-grid two">
@@ -1133,6 +1165,7 @@ function shortFormData(card) {
     description: card.querySelector('[data-short-field="description"]')?.value,
     tags: card.querySelector('[data-short-field="tags"]')?.value,
     layout: card.querySelector('[data-short-field="layout"]')?.value,
+    captionStyle: card.querySelector('[data-short-field="captionStyle"]')?.value,
     publishTime: publishTime ? new Date(publishTime).toISOString() : undefined,
     privacyStatus: card.querySelector('[data-short-field="privacyStatus"]')?.value
   };
@@ -1755,11 +1788,469 @@ $('#resume-operator-run').addEventListener('click', async event => {
 $('#generate-form').addEventListener('submit', async event => {
   event.preventDefault();
   const values = Object.fromEntries(new FormData(event.currentTarget));
+  const payload = {
+    topic: values.topic.trim() || null,
+    style: values.style || null,
+    length: values.length || 'medium',
+    captionStyle: values.captionStyle || undefined,
+    motionEffect: values.motionEffect || undefined,
+    recipeId: values.recipeId || undefined,
+    ...(ui.ingestedContext ? { strategyContext: ui.ingestedContext } : {})
+  };
   try {
-    await mutate('/generate', 'POST', { ...values, topic: values.topic.trim() || null }, 'Generation job started.');
+    await mutate('/generate', 'POST', payload, 'Generation job started.');
     $('#generate-dialog').close();
     event.currentTarget.reset();
+    ui.ingestedContext = null;
+    $('#ingest-preview')?.classList.add('hidden');
   } catch (_error) { /* toast already shown */ }
+});
+
+function copyText(text, message = 'Copied to clipboard.') {
+  if (window.navigator?.clipboard?.writeText) {
+    window.navigator.clipboard.writeText(String(text || ''))
+      .then(() => showToast(message))
+      .catch(() => showToast('Could not access clipboard.', 'error'));
+  } else {
+    showToast('Clipboard API unavailable in this browser.', 'error');
+  }
+}
+
+function renderRecipePicker(recipes = []) {
+  const container = $('#recipe-picker');
+  if (!container) return;
+  if (!recipes.length) {
+    container.innerHTML = '';
+    return;
+  }
+  const activeId = $('#generate-form [name="recipeId"]')?.value || '';
+  container.innerHTML = recipes.map(recipe => `
+    <button type="button" class="recipe-pill ${activeId === recipe.id ? 'active' : ''}" data-select-recipe="${escapeHTML(recipe.id)}" title="${escapeHTML(recipe.tagline)}">
+      <strong>${escapeHTML(recipe.name)}</strong>
+      <small>${escapeHTML(recipe.badge)}</small>
+    </button>
+  `).join('');
+}
+
+function renderRadar(opportunities = []) {
+  const list = $('#radar-list');
+  if (!list) return;
+  const filter = $('#radar-filter')?.value || 'all';
+  const filtered = filter === 'all' ? opportunities : opportunities.filter(item => item.status === filter);
+  if (!filtered.length) {
+    list.innerHTML = empty('No opportunities recorded yet. Run an outlier scan against configured competitor channels or search demand.');
+    return;
+  }
+  list.innerHTML = filtered.map(opp => {
+    const scores = opp.scores || {};
+    const outlierChip = opp.outlierMultiplier
+      ? `<span class="outlier-badge">${escapeHTML(Number(opp.outlierMultiplier).toFixed(1))}x outlier</span>`
+      : `<span class="status">${escapeHTML(label(opp.sourceType))}</span>`;
+    const viewsMeta = opp.views
+      ? `${Number(opp.views).toLocaleString()} views${opp.channelMedianViews ? ` vs ${Number(opp.channelMedianViews).toLocaleString()} median` : ''}`
+      : (opp.channelName || 'Signal evidence');
+    const scorePill = (name, val) => `<span><small>${name}</small><b>${val !== null && val !== undefined ? `${val}` : 'N/A'}</b></span>`;
+    const missing = (opp.missingSignals || []).length
+      ? `<p class="radar-missing">Unavailable signals (not invented): ${escapeHTML(opp.missingSignals.join(', '))}</p>`
+      : '';
+    return `<article class="panel radar-card">
+      <div class="radar-card-head">
+        <div class="radar-badges">${outlierChip}${statusChip(opp.status)}<span class="status">${escapeHTML(opp.evidenceConfidence || 'low')} confidence</span></div>
+        <strong class="radar-score">${Number(scores.overall || 0)}<span>/100</span></strong>
+      </div>
+      <h3>${escapeHTML(opp.topic)}</h3>
+      <p class="radar-angle">${escapeHTML(opp.angle || '')}</p>
+      <div class="meta-line">${escapeHTML(opp.channelName || '')} · ${escapeHTML(viewsMeta)}${opp.sourceUrl ? ` · <a class="source-link" href="${escapeHTML(opp.sourceUrl)}" target="_blank" rel="noopener">Source ↗</a>` : ''}</div>
+      <div class="radar-scores">
+        ${scorePill('Demand', scores.demand)}
+        ${scorePill('Fit', scores.channelFit)}
+        ${scorePill('Fresh', scores.freshness)}
+        ${scorePill('Gap', scores.competition)}
+      </div>
+      ${missing}
+      <div class="radar-actions">
+        ${opp.status !== 'approved' ? `<button type="button" class="button primary small" data-approve-opp="${escapeHTML(opp.id)}">Approve → Backlog &amp; Operator</button>` : '<span class="status approved">✓ In editorial planning</span>'}
+        ${opp.status !== 'dismissed' ? `<button type="button" class="button ghost small" data-dismiss-opp="${escapeHTML(opp.id)}">Dismiss</button>` : ''}
+      </div>
+    </article>`;
+  }).join('');
+}
+
+function renderFeedSimulatorPanel(item) {
+  return `<section class="studio-panel" data-feed-panel="${escapeHTML(item.id)}">
+    <div class="panel-heading">
+      <div><p class="eyebrow">YOUTUBE FEED SIMULATOR</p><h3>Test thumbnail &amp; title legibility side-by-side</h3><p>Preview how this video competes in YouTube Home and Mobile feeds in dark and light themes.</p></div>
+      <div class="inline-actions">
+        <button type="button" class="button secondary small" data-load-feed="${escapeHTML(item.id)}">Preview in YouTube Feed</button>
+        <button type="button" class="button ghost small" data-feed-theme-toggle>Dark / Light</button>
+        <button type="button" class="button ghost small" data-feed-layout-toggle>Desktop / Mobile</button>
+      </div>
+    </div>
+    <div id="feed-simulator-stage" class="feed-sim-stage hidden"></div>
+  </section>`;
+}
+
+function renderFeedStage(data) {
+  const stage = $('#feed-simulator-stage');
+  if (!stage || !data) return;
+  stage.classList.remove('hidden');
+  stage.className = `feed-sim-stage theme-${ui.feedTheme} layout-${ui.feedLayout}`;
+  const target = data.targetVideo;
+  const peers = data.competitors || [];
+  const cards = [
+    ...peers.slice(0, 1).map(peer => renderFeedCard(peer, false)),
+    renderFeedCard({
+      title: target.title,
+      channelName: target.channelName,
+      viewsLabel: 'Your new video',
+      publishedLabel: 'Just now',
+      durationLabel: target.durationLabel,
+      thumbnailUrl: target.thumbnailUrl,
+      isTarget: true
+    }, true),
+    ...peers.slice(1, 4).map(peer => renderFeedCard(peer, false))
+  ];
+  const notice = data.competitorSource === 'youtube_live'
+    ? `Comparing against live YouTube search results for "${data.keyword}".`
+    : 'Neutral layout reference cards shown (connect YouTube Data API to pull live competing thumbnails).';
+  const checks = (data.checks || []).map(c => `<span class="feed-check ${c.passed ? 'pass' : 'warn'}">${c.passed ? '✓' : '!'} ${escapeHTML(c.message)}</span>`).join('');
+  stage.innerHTML = `
+    <div class="feed-meta-bar"><span>${escapeHTML(notice)}</span><div class="feed-checks">${checks}</div></div>
+    <div class="yt-feed-grid">${cards.join('')}</div>
+  `;
+}
+
+function renderFeedCard(card, isTarget) {
+  const thumb = card.thumbnailUrl
+    ? `<img src="${escapeHTML(card.thumbnailUrl)}" alt="${escapeHTML(card.title)}">`
+    : `<div class="yt-placeholder-thumb" style="background:${escapeHTML(card.accent || '#1e293b')}"><span>${escapeHTML(card.channelName || 'Reference')}</span></div>`;
+  return `<article class="yt-card ${isTarget ? 'is-target' : ''}">
+    <div class="yt-thumb">${thumb}${card.durationLabel ? `<span class="yt-duration">${escapeHTML(card.durationLabel)}</span>` : ''}${isTarget ? '<span class="yt-yours-pill">YOUR VIDEO</span>' : ''}</div>
+    <div class="yt-info">
+      <div class="yt-avatar">${escapeHTML((card.channelName || 'Y').slice(0, 1).toUpperCase())}</div>
+      <div>
+        <h4>${escapeHTML(card.title)}</h4>
+        <p>${escapeHTML(card.channelName)}</p>
+        <p>${escapeHTML(card.viewsLabel)}${card.publishedLabel ? ` · ${escapeHTML(card.publishedLabel)}` : ''}</p>
+      </div>
+    </div>
+  </article>`;
+}
+
+function renderRunReceiptPanel(item) {
+  return `<section class="studio-panel">
+    <div class="panel-heading">
+      <div><p class="eyebrow">SHAREABLE RUN RECEIPT</p><h3>Truthful build &amp; cost card</h3><p>Export a verified summary card of runtime, Shorts, cost, models, and Evidence Desk status.</p></div>
+      <div class="inline-actions">
+        <button type="button" class="button secondary small" data-load-receipt="${escapeHTML(item.id)}">Generate receipt card</button>
+        <a class="button ghost small" href="/api/content/${encodeURIComponent(item.id)}/receipt.svg" target="_blank" rel="noopener">Open SVG ↗</a>
+      </div>
+    </div>
+    <div id="run-receipt-stage" class="receipt-stage hidden"></div>
+  </section>`;
+}
+
+function renderExportPackPanel(item) {
+  return `<section class="studio-panel">
+    <div class="panel-heading">
+      <div><p class="eyebrow">MULTI-PLATFORM EXPORT PACK</p><h3>YouTube Shorts, TikTok, Reels, X Thread &amp; LinkedIn</h3><p>Build platform-tailored captions, hashtags, threads, and local asset manifests in one click.</p></div>
+      <button type="button" class="button secondary small" data-build-export-pack="${escapeHTML(item.id)}">Build &amp; save export pack</button>
+    </div>
+    <div id="export-pack-stage" class="export-pack-stage hidden"></div>
+  </section>`;
+}
+
+function renderExportPackStage(pack) {
+  const stage = $('#export-pack-stage');
+  if (!stage || !pack?.platforms) return;
+  stage.classList.remove('hidden');
+  const tabs = [
+    ['tiktok', 'TikTok'],
+    ['instagramReels', 'Instagram Reels'],
+    ['youtubeShorts', 'YouTube Shorts'],
+    ['xThread', `X Thread (${pack.platforms.xThread.postCount})`],
+    ['linkedin', 'LinkedIn']
+  ];
+  const active = pack.platforms[ui.activeExportTab] || pack.platforms.tiktok;
+  const copyValue = ui.activeExportTab === 'xThread'
+    ? active.posts.join('\n\n')
+    : (active.caption || active.post || '');
+  stage.innerHTML = `
+    <div class="export-tabs">${tabs.map(([key, name]) => `<button type="button" class="export-tab ${ui.activeExportTab === key ? 'active' : ''}" data-export-tab="${key}">${escapeHTML(name)}</button>`).join('')}</div>
+    <pre class="export-copy-box">${escapeHTML(copyValue)}</pre>
+    <div class="inline-actions">
+      <button type="button" class="button primary small" data-copy-export-active>Copy ${escapeHTML(active.platform)}</button>
+      <button type="button" class="button secondary small" data-copy-export-md>Copy full Markdown playbook</button>
+      <small class="muted-note">Saved to <code>${escapeHTML(pack.outputDir || '')}</code></small>
+    </div>
+  `;
+}
+
+function renderLocalizationPanel(item) {
+  const langs = item.supportedLanguages || ui.state?.supportedLanguages || [];
+  const existing = item.localizations || [];
+  return `<section class="studio-panel">
+    <div class="panel-heading">
+      <div><p class="eyebrow">LOCALIZATION &amp; DUBBING STUDIO</p><h3>Translate &amp; dub into global languages</h3><p>Reuse your visuals while creating reviewable translated metadata, scene-aligned captions, and dubbed exports. Each language requires separate approval.</p></div>
+      <div class="inline-actions">
+        <select id="localization-lang-select" aria-label="Target language">${langs.map(l => `<option value="${escapeHTML(l.code)}">${escapeHTML(l.name)} (${escapeHTML(l.nativeName)})</option>`).join('')}</select>
+        <button type="button" class="button secondary small" data-create-localization="${escapeHTML(item.id)}">Translate &amp; dub</button>
+      </div>
+    </div>
+    <div id="localization-list" class="localization-list">${existing.length ? existing.map(loc => `
+      <article class="localization-card" data-loc-card="${escapeHTML(loc.id)}">
+        <div class="scene-status-row"><strong>${escapeHTML(loc.languageName)} (${escapeHTML(loc.languageCode)})</strong>${statusChip(loc.status)}${loc.dubbedVideoPath ? '<span class="status approved">Dubbed MP4 ready</span>' : ''}</div>
+        <label><span>Localized title</span><input data-loc-field="translatedTitle" maxlength="100" value="${escapeHTML(loc.translatedTitle)}"></label>
+        <label><span>Localized description</span><textarea data-loc-field="translatedDescription" rows="2">${escapeHTML(loc.translatedDescription)}</textarea></label>
+        ${loc.error ? `<p class="danger-text">${escapeHTML(loc.error)}</p>` : ''}
+        ${loc.handoffNotes ? `<details class="handoff-details"><summary>YouTube Studio multi-audio handoff checklist</summary><pre>${escapeHTML(loc.handoffNotes)}</pre></details>` : ''}
+        <div class="inline-actions">
+          <button type="button" class="button ghost small" data-save-loc="${escapeHTML(loc.id)}">Save edits</button>
+          ${loc.status !== 'approved' && loc.status !== 'published' ? `<button type="button" class="button primary small" data-approve-loc="${escapeHTML(loc.id)}">Approve ${escapeHTML(loc.languageCode.toUpperCase())}</button>` : ''}
+          ${loc.status === 'approved' ? `<button type="button" class="button secondary small" data-publish-loc="${escapeHTML(loc.id)}">Publish metadata &amp; captions</button>` : ''}
+        </div>
+      </article>
+    `).join('') : '<p class="empty-inline">No localized packages yet. Pick a target language above to generate translated metadata, captions, and a dubbed audio/MP4 export.</p>'}</div>
+  </section>`;
+}
+
+$('#radar-filter')?.addEventListener('change', () => renderRadar(ui.state?.opportunities || []));
+
+$('#radar-scan-form')?.addEventListener('submit', async event => {
+  event.preventDefault();
+  const btn = $('#radar-scan-button');
+  const values = Object.fromEntries(new FormData(event.currentTarget));
+  const competitorChannelIds = String(values.competitorChannelIds || '').split(',').map(s => s.trim()).filter(Boolean);
+  btn.disabled = true;
+  btn.textContent = 'Scanning…';
+  try {
+    const res = await api('/api/opportunities/scan', {
+      method: 'POST',
+      body: JSON.stringify({
+        force: true,
+        query: values.query?.trim() || undefined,
+        ...(competitorChannelIds.length ? { competitorChannelIds } : {})
+      })
+    });
+    const notes = $('#radar-notes');
+    const skipped = res.result?.skippedSources || [];
+    if (notes) {
+      if (skipped.length) {
+        notes.textContent = skipped.map(s => `${s.source}: ${s.reason}`).join(' · ');
+        notes.classList.remove('hidden');
+      } else {
+        notes.classList.add('hidden');
+      }
+    }
+    showToast(`Opportunity scan finished (${res.result?.opportunities?.length || 0} opportunities tracked).`);
+    await refreshDashboard(true);
+  } catch (error) {
+    showToast(error.message, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Scan outliers';
+  }
+});
+
+$('#ingest-url-button')?.addEventListener('click', async () => {
+  const input = $('#ingest-url-input');
+  const url = input?.value?.trim();
+  if (!url) return showToast('Paste a public GitHub repo, blog, or article URL first.', 'error');
+  const btn = $('#ingest-url-button');
+  btn.disabled = true;
+  btn.textContent = 'Ingesting…';
+  try {
+    const res = await api('/api/ingest-url', { method: 'POST', body: JSON.stringify({ url }) });
+    const brief = res.result;
+    ui.ingestedContext = {
+      sourceUrl: brief.url,
+      sourceTitle: brief.title,
+      sourceSummary: brief.summary,
+      angle: `Structured from ${brief.kind}: ${brief.title}`
+    };
+    const form = $('#generate-form');
+    if (form.elements.topic) form.elements.topic.value = brief.suggestedTopic || brief.title || '';
+    if (form.elements.style && brief.recommendedStyle) form.elements.style.value = brief.recommendedStyle;
+    const preview = $('#ingest-preview');
+    if (preview) {
+      preview.classList.remove('hidden');
+      preview.innerHTML = `<strong>✓ Ingested (${escapeHTML(brief.kind)}): ${escapeHTML(brief.title)}</strong><p>${escapeHTML(brief.summary || '')}</p>`;
+    }
+    showToast('Source URL ingested and attached to generation brief.');
+  } catch (error) {
+    showToast(error.message, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Ingest URL';
+  }
+});
+
+document.addEventListener('click', async event => {
+  const recipeBtn = event.target.closest('[data-select-recipe]');
+  if (recipeBtn) {
+    const recipe = (ui.state?.recipes || []).find(r => r.id === recipeBtn.dataset.selectRecipe);
+    const form = $('#generate-form');
+    if (recipe && form) {
+      form.elements.recipeId.value = recipe.id;
+      if (!form.elements.topic.value.trim()) form.elements.topic.value = recipe.suggestedTopics[0] || '';
+      form.elements.style.value = recipe.style;
+      form.elements.length.value = recipe.length;
+      if (form.elements.captionStyle) form.elements.captionStyle.value = recipe.captionStyle;
+      if (form.elements.motionEffect) form.elements.motionEffect.value = recipe.motionEffect;
+      renderRecipePicker(ui.state?.recipes || []);
+      showToast(`Applied recipe: ${recipe.name}`);
+    }
+    return;
+  }
+
+  const approveOpp = event.target.closest('[data-approve-opp]');
+  if (approveOpp) {
+    if (!confirm('Approve this opportunity and add it to the editorial backlog & Autonomous Operator planning?')) return;
+    await mutate(`/api/opportunities/${encodeURIComponent(approveOpp.dataset.approveOpp)}/approve`, 'POST', { confirmed: true }, 'Opportunity approved and promoted to backlog.').catch(() => {});
+    return;
+  }
+
+  const dismissOpp = event.target.closest('[data-dismiss-opp]');
+  if (dismissOpp) {
+    await mutate(`/api/opportunities/${encodeURIComponent(dismissOpp.dataset.dismissOpp)}/dismiss`, 'POST', { reason: 'Dismissed in dashboard' }, 'Opportunity dismissed.').catch(() => {});
+    return;
+  }
+
+  const loadFeed = event.target.closest('[data-load-feed]');
+  if (loadFeed) {
+    try {
+      const res = await api(`/api/content/${encodeURIComponent(loadFeed.dataset.loadFeed)}/feed-preview`);
+      ui.lastFeedPreview = res.result;
+      renderFeedStage(res.result);
+    } catch (error) { showToast(error.message, 'error'); }
+    return;
+  }
+
+  if (event.target.closest('[data-feed-theme-toggle]')) {
+    ui.feedTheme = ui.feedTheme === 'dark' ? 'light' : 'dark';
+    if (ui.lastFeedPreview) renderFeedStage(ui.lastFeedPreview);
+    return;
+  }
+
+  if (event.target.closest('[data-feed-layout-toggle]')) {
+    ui.feedLayout = ui.feedLayout === 'desktop' ? 'mobile' : 'desktop';
+    if (ui.lastFeedPreview) renderFeedStage(ui.lastFeedPreview);
+    return;
+  }
+
+  const loadReceipt = event.target.closest('[data-load-receipt]');
+  if (loadReceipt) {
+    try {
+      const res = await api(`/api/content/${encodeURIComponent(loadReceipt.dataset.loadReceipt)}/receipt`);
+      ui.lastReceipt = res.result;
+      const stage = $('#run-receipt-stage');
+      if (stage) {
+        stage.classList.remove('hidden');
+        stage.innerHTML = `
+          <div class="receipt-svg-wrap"><img src="/api/content/${encodeURIComponent(loadReceipt.dataset.loadReceipt)}/receipt.svg" alt="Run receipt card"></div>
+          <div class="inline-actions">
+            <button type="button" class="button primary small" data-copy-receipt-x>Copy X post</button>
+            <button type="button" class="button secondary small" data-copy-receipt-md>Copy Markdown</button>
+          </div>
+        `;
+      }
+    } catch (error) { showToast(error.message, 'error'); }
+    return;
+  }
+
+  if (event.target.closest('[data-copy-receipt-x]') && ui.lastReceipt) {
+    copyText(ui.lastReceipt.xPost, 'X receipt post copied.');
+    return;
+  }
+  if (event.target.closest('[data-copy-receipt-md]') && ui.lastReceipt) {
+    copyText(ui.lastReceipt.markdown, 'Markdown receipt copied.');
+    return;
+  }
+
+  const buildPack = event.target.closest('[data-build-export-pack]');
+  if (buildPack) {
+    try {
+      const res = await api(`/api/content/${encodeURIComponent(buildPack.dataset.buildExportPack)}/export-pack`, { method: 'POST', body: '{}' });
+      ui.lastExportPack = res.result;
+      renderExportPackStage(res.result);
+      showToast('Multi-platform export pack saved.');
+    } catch (error) { showToast(error.message, 'error'); }
+    return;
+  }
+
+  const expTab = event.target.closest('[data-export-tab]');
+  if (expTab && ui.lastExportPack) {
+    ui.activeExportTab = expTab.dataset.exportTab;
+    renderExportPackStage(ui.lastExportPack);
+    return;
+  }
+
+  if (event.target.closest('[data-copy-export-active]') && ui.lastExportPack) {
+    const active = ui.lastExportPack.platforms[ui.activeExportTab];
+    const text = ui.activeExportTab === 'xThread' ? active.posts.join('\n\n') : (active.caption || active.post || '');
+    copyText(text, `${active.platform} copy copied.`);
+    return;
+  }
+
+  if (event.target.closest('[data-copy-export-md]') && ui.lastExportPack) {
+    copyText(ui.lastExportPack.markdown, 'Full distribution Markdown copied.');
+    return;
+  }
+
+  const createLoc = event.target.closest('[data-create-localization]');
+  if (createLoc) {
+    const langCode = $('#localization-lang-select')?.value;
+    if (!langCode) return;
+    createLoc.disabled = true;
+    createLoc.textContent = 'Translating & dubbing…';
+    try {
+      await api(`/api/content/${encodeURIComponent(createLoc.dataset.createLocalization)}/localizations`, {
+        method: 'POST',
+        body: JSON.stringify({ languageCode: langCode, generateDub: true })
+      });
+      await refreshContentDialog(createLoc.dataset.createLocalization, `Created ${langCode.toUpperCase()} localization package.`);
+    } catch (error) {
+      showToast(error.message, 'error');
+    } finally {
+      createLoc.disabled = false;
+      createLoc.textContent = 'Translate & dub';
+    }
+    return;
+  }
+
+  const saveLoc = event.target.closest('[data-save-loc]');
+  if (saveLoc) {
+    const prodId = $('#content-review-form')?.dataset.productionId;
+    const card = saveLoc.closest('[data-loc-card]');
+    if (!prodId || !card) return;
+    await mutate(`/api/content/${encodeURIComponent(prodId)}/localizations/${encodeURIComponent(saveLoc.dataset.saveLoc)}`, 'PATCH', {
+      translatedTitle: card.querySelector('[data-loc-field="translatedTitle"]')?.value,
+      translatedDescription: card.querySelector('[data-loc-field="translatedDescription"]')?.value
+    }, 'Localization edits saved.').catch(() => {});
+    return;
+  }
+
+  const approveLoc = event.target.closest('[data-approve-loc]');
+  if (approveLoc) {
+    const prodId = $('#content-review-form')?.dataset.productionId;
+    if (!prodId || !confirm('Approve this translated language package?')) return;
+    try {
+      await mutate(`/api/content/${encodeURIComponent(prodId)}/localizations/${encodeURIComponent(approveLoc.dataset.approveLoc)}/approve`, 'POST', { confirmed: true }, 'Localization approved.');
+      await refreshContentDialog(prodId);
+    } catch (_error) { /* handled */ }
+    return;
+  }
+
+  const publishLoc = event.target.closest('[data-publish-loc]');
+  if (publishLoc) {
+    const prodId = $('#content-review-form')?.dataset.productionId;
+    if (!prodId || !confirm('Publish localized title, description, and captions to the live YouTube video?')) return;
+    try {
+      await mutate(`/api/content/${encodeURIComponent(prodId)}/localizations/${encodeURIComponent(publishLoc.dataset.publishLoc)}/publish`, 'POST', { confirmed: true }, 'Localized metadata & captions published.');
+      await refreshContentDialog(prodId);
+    } catch (_error) { /* handled */ }
+    return;
+  }
 });
 
 $('#idea-form').addEventListener('submit', async event => {
@@ -1795,6 +2286,6 @@ $('#api-key-button').addEventListener('click', () => {
 });
 
 const initialView = location.hash.slice(1);
-if (['overview', 'operator', 'pipeline', 'calendar', 'analytics', 'engagement', 'readiness', 'settings'].includes(initialView)) switchView(initialView);
+if (['overview', 'operator', 'pipeline', 'radar', 'calendar', 'analytics', 'engagement', 'readiness', 'settings'].includes(initialView)) switchView(initialView);
 refreshDashboard();
 setInterval(() => refreshDashboard(true), 8000);

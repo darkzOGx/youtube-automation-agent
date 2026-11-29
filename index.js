@@ -27,6 +27,15 @@ const { AudienceEngagementService } = require('./utils/audience-engagement-servi
 const { GrowthExperimentService } = require('./utils/growth-experiment-service');
 const { AITextService } = require('./utils/ai-text-service');
 const { DiscoverabilityService } = require('./utils/discoverability-service');
+const { listRecipes, applyRecipeToGeneration } = require('./utils/channel-recipes');
+const { listCaptionStyles, isValidCaptionStyle } = require('./utils/kinetic-captions-service');
+const { SourceIngestService } = require('./utils/source-ingest-service');
+const { ExportPackService } = require('./utils/export-pack-service');
+const { RunReceiptService } = require('./utils/run-receipt-service');
+const { FeedSimulatorService } = require('./utils/feed-simulator-service');
+const { OpportunityRadarService } = require('./utils/opportunity-radar-service');
+const { LocalizationDubbingService, SUPPORTED_LANGUAGES } = require('./utils/localization-dubbing-service');
+const { DemoSeedService } = require('./utils/demo-seed-service');
 const { version } = require('./package.json');
 const chalk = require('chalk');
 
@@ -35,7 +44,7 @@ function isLoopbackHost(host) {
 }
 
 class YouTubeAutomationAgent {
-  constructor() {
+  constructor(options = {}) {
     this.logger = new Logger('MainAgent');
     this.db = null;
     this.credentials = null;
@@ -55,13 +64,48 @@ class YouTubeAutomationAgent {
     this.engagement = null;
     this.experiments = null;
     this.discoverability = null;
+    this.sourceIngest = new SourceIngestService({ logger: this.logger });
+    this.exportPack = null;
+    this.receipts = null;
+    this.feedSimulator = null;
+    this.radar = null;
+    this.localization = null;
     this.setupRequired = false;
+    this.localOnlyMode = false;
+    this.demoMode = Boolean(options.demoMode || process.env.DEMO_MODE === '1' || process.argv.includes('--demo'));
+    this.demoAssetsDir = null;
   }
 
   async initialize() {
     try {
-      console.log(chalk.cyan.bold(`\n🎬 YouTube Automation Agent v${version}`));
+      console.log(chalk.cyan.bold(`\n🎬 YouTube Automation Agent v${version}${this.demoMode ? ' [INTERACTIVE DEMO SANDBOX]' : ''}`));
       console.log(chalk.gray('─'.repeat(50)));
+
+      if (this.demoMode) {
+        const seeder = new DemoSeedService({ logger: this.logger });
+        const demoDir = await seeder.createIsolatedDemoDir();
+        this.demoAssetsDir = path.join(demoDir, 'assets');
+        this.db = new Database({ dbPath: path.join(demoDir, 'demo_sandbox.db') });
+        await this.db.initialize();
+        await seeder.seed(this.db, this.demoAssetsDir);
+        this.credentials = new CredentialManager();
+        this.operator = new OperatorService(this.db);
+        this.provenance = new ProvenanceService(this.db);
+        this.discoverability = new DiscoverabilityService(this.db, { logger: this.logger });
+        this.activation = new ActivationMetrics(this.db);
+        this.readiness = new ProductionReadinessService(this.db, this.credentials);
+        this.shorts = new ShortsRepurposingService(this.db, null, { logger: this.logger });
+        this.exportPack = new ExportPackService(this.db, { logger: this.logger, outputRoot: path.join(demoDir, 'exports') });
+        this.receipts = new RunReceiptService(this.db, { logger: this.logger });
+        this.feedSimulator = new FeedSimulatorService(this.db, null, { logger: this.logger });
+        this.radar = new OpportunityRadarService(this.db, null, { logger: this.logger });
+        this.localization = new LocalizationDubbingService(this.db, null, null, null, { logger: this.logger, dataRoot: path.join(demoDir, 'localizations') });
+        this.setupRequired = false;
+        this.setupAPI();
+        this.isInitialized = true;
+        this.logger.success('Interactive Demo Sandbox initialized (isolated temp database; publishing disabled).');
+        return true;
+      }
       
       // Initialize database
       this.logger.info('Initializing database...');
@@ -75,6 +119,8 @@ class YouTubeAutomationAgent {
       this.operator = new OperatorService(this.db);
       this.provenance = new ProvenanceService(this.db);
       this.discoverability = new DiscoverabilityService(this.db, { logger: this.logger });
+      this.exportPack = new ExportPackService(this.db, { logger: this.logger });
+      this.receipts = new RunReceiptService(this.db, { logger: this.logger });
       this.autonomous = new AutonomousChannelOperator(this.db, {
         researchAndPlan: strategy => {
           if (!this.agents.strategy) throw new Error('The strategy agent is not configured');
@@ -93,15 +139,24 @@ class YouTubeAutomationAgent {
       this.credentials = new CredentialManager();
       const credentialsValid = await this.credentials.validateAll();
       this.readiness = new ProductionReadinessService(this.db, this.credentials);
-      
-      if (!credentialsValid) {
-        console.log(chalk.yellow('\n⚠️  Some credentials are missing or invalid.'));
-        console.log(chalk.yellow('Run: npm run credentials:setup'));
+      this.feedSimulator = new FeedSimulatorService(this.db, this.credentials, { logger: this.logger });
+      this.radar = new OpportunityRadarService(this.db, this.credentials, { logger: this.logger });
+
+      const localGenReady = !credentialsValid && this.credentials.hasLocalGenerationReady();
+      if (!credentialsValid && !localGenReady) {
+        console.log(chalk.yellow('\n⚠️  No AI text provider configured yet.'));
+        console.log(chalk.yellow('Run: npm run walkthrough  (or try the sandbox: npm run demo)'));
         this.setupRequired = true;
         this.setupAPI();
         this.isInitialized = true;
         this.logger.warn('Dashboard started in setup mode; generation and publishing are disabled');
         return true;
+      }
+
+      if (localGenReady) {
+        this.localOnlyMode = true;
+        console.log(chalk.cyan('\n💡 Local Studio mode active — generating real MP4s locally without YouTube OAuth.'));
+        console.log(chalk.gray('   Connect YouTube later via `npm run walkthrough` when you are ready to auto-upload.'));
       }
       
       // Initialize agents
@@ -123,6 +178,13 @@ class YouTubeAutomationAgent {
         this.db,
         this.agents.analytics,
         this.agents.publishing,
+        { logger: this.logger }
+      );
+      this.localization = new LocalizationDubbingService(
+        this.db,
+        new AITextService(this.credentials?.credentials || {}),
+        this.agents.production?.aiVideoGenerator,
+        this.credentials,
         { logger: this.logger }
       );
 
@@ -187,17 +249,19 @@ class YouTubeAutomationAgent {
       creds.openai?.apiKey || process.env.OPENAI_API_KEY ||
       creds.elevenLabs?.apiKey || process.env.ELEVENLABS_API_KEY ||
       creds.azureSpeech?.subscriptionKey || process.env.AZURE_SPEECH_KEY ||
-      hasGemini
+      hasGemini ||
+      this.credentials.hasLocalTTSProvider()
     );
+    const hasStockBRoll = Boolean(creds.pexels?.apiKey || process.env.PEXELS_API_KEY || creds.pixabay?.apiKey || process.env.PIXABAY_API_KEY);
     const hasFFmpeg = await checkFFmpeg();
     const hasUpload = Boolean(creds.youtube && this.credentials.tokens?.youtube);
 
     const capabilities = [
-      { name: 'Script & strategy generation', ok: hasText, hint: 'configure an AI provider (npm run credentials:setup)' },
-      { name: 'Image generation (visuals/thumbnails)', ok: hasImages, hint: 'requires an OpenAI or Gemini API key — otherwise gradient slides are used' },
-      { name: 'Voice narration (TTS)', ok: hasTTS, hint: 'configure OpenAI, Gemini, ElevenLabs, or Azure Speech — otherwise videos are silent' },
-      { name: 'Video assembly (FFmpeg)', ok: hasFFmpeg, hint: ffmpegInstallHint() },
-      { name: 'YouTube upload', ok: hasUpload, hint: 'run: npm run credentials:setup' }
+      { name: 'Script & strategy generation', ok: hasText, hint: 'configure any AI provider or Ollama (npm run walkthrough)' },
+      { name: 'Visuals (AI images / Stock B-roll)', ok: hasImages || hasStockBRoll, hint: 'set OpenAI/Gemini or free Pexels/Pixabay key — otherwise Ken Burns slides are used' },
+      { name: 'Voice narration (TTS)', ok: hasTTS, hint: 'configure ElevenLabs, OpenAI, Gemini, Kokoro (KOKORO_TTS_URL), Edge-TTS, or Piper' },
+      { name: 'Video assembly (FFmpeg + Kinetic Captions)', ok: hasFFmpeg, hint: ffmpegInstallHint() },
+      { name: 'YouTube auto-upload (optional for local MP4s)', ok: hasUpload, hint: 'optional — connect YouTube via `npm run walkthrough` when ready to publish' }
     ];
 
     console.log(chalk.cyan('\n🔎 Capability check:'));
@@ -291,7 +355,7 @@ class YouTubeAutomationAgent {
       if (typeof body.strategyContext !== 'object' || Array.isArray(body.strategyContext)) {
         return { valid: false, status: 400, error: 'strategyContext must be an object' };
       }
-      const limits = { angle: 500, rationale: 1000, audience: 500, objective: 1000, valueProposition: 1000, constraints: 2000, pillar: 100 };
+      const limits = { angle: 500, rationale: 1000, audience: 500, objective: 1000, valueProposition: 1000, constraints: 2000, pillar: 100, sourceUrl: 500, sourceTitle: 250, sourceSummary: 1500, recipeId: 60, recipeName: 120 };
       value.strategyContext = {};
       for (const [key, max] of Object.entries(limits)) {
         if (body.strategyContext[key] === undefined || body.strategyContext[key] === null) continue;
@@ -299,6 +363,42 @@ class YouTubeAutomationAgent {
           return { valid: false, status: 400, error: `strategyContext.${key} must be a string of ${max} characters or less` };
         }
         value.strategyContext[key] = body.strategyContext[key].trim();
+      }
+    }
+
+    if (body.captionStyle !== undefined && body.captionStyle !== null && body.captionStyle !== '') {
+      if (!isValidCaptionStyle(body.captionStyle)) {
+        return { valid: false, status: 400, error: 'captionStyle must be kinetic-pop, karaoke-bold, clean-bottom, or classic-srt' };
+      }
+      value.captionStyle = body.captionStyle;
+    }
+
+    if (body.motionEffect !== undefined && body.motionEffect !== null && body.motionEffect !== '') {
+      if (!['kenburns', 'static'].includes(String(body.motionEffect).toLowerCase())) {
+        return { valid: false, status: 400, error: 'motionEffect must be kenburns or static' };
+      }
+      value.motionEffect = String(body.motionEffect).toLowerCase();
+    }
+
+    if (body.recipeId !== undefined && body.recipeId !== null && body.recipeId !== '') {
+      try {
+        const applied = applyRecipeToGeneration(body.recipeId, {
+          topic: value.topic || undefined,
+          style: value.style || undefined,
+          length: body.length || undefined,
+          captionStyle: value.captionStyle || undefined,
+          motionEffect: value.motionEffect || undefined,
+          strategyContext: value.strategyContext || undefined
+        });
+        value.topic = applied.topic;
+        value.style = applied.style;
+        value.length = applied.length;
+        value.captionStyle = applied.captionStyle;
+        value.motionEffect = applied.motionEffect;
+        value.recipeId = applied.recipeId;
+        value.strategyContext = applied.strategyContext;
+      } catch (error) {
+        return { valid: false, status: 400, error: error.message };
       }
     }
 
@@ -469,6 +569,7 @@ class YouTubeAutomationAgent {
     // Manual publish
     this.app.post('/publish/:contentId', this.requireAPIKey(), async (req, res) => {
       try {
+        if (this.demoMode) return res.status(403).json({ success: false, error: 'Publishing to YouTube is disabled in interactive demo mode' });
         if (!this.agents.publishing) return res.status(503).json({ success: false, error: 'YouTube publishing is not configured' });
         const { contentId } = req.params;
         const bundle = await this.db.getProductionBundle(contentId);
@@ -491,7 +592,7 @@ class YouTubeAutomationAgent {
 
     this.app.get('/api/dashboard', async (_req, res) => {
       try {
-        const [stats, jobs, pipeline, schedule, events, notifications, profile, settings, ideas, analytics, learning, activation, channelStrategy, operatorRuns, readiness, engagement, experiments] = await Promise.all([
+        const [stats, jobs, pipeline, schedule, events, notifications, profile, settings, ideas, analytics, learning, activation, channelStrategy, operatorRuns, readiness, engagement, experiments, opportunities] = await Promise.all([
           this.db.getStats(),
           this.db.listGenerationJobs(20),
           this.db.getPipelineOverview(50),
@@ -525,16 +626,24 @@ class YouTubeAutomationAgent {
               }),
           this.experiments
             ? this.experiments.getSummary()
-            : Promise.resolve({ experiments: [], candidates: [], activeCount: 0, awaitingDecisionCount: 0, evidencePolicy: 'Finish setup to create a controlled growth experiment.' })
+            : Promise.resolve({ experiments: [], candidates: [], activeCount: 0, awaitingDecisionCount: 0, evidencePolicy: 'Finish setup to create a controlled growth experiment.' }),
+          this.radar
+            ? this.radar.listOpportunities({ limit: 40 })
+            : Promise.resolve([])
         ]);
         if (this.telemetry) void this.telemetry.sync(activation);
         res.json({
           stats, jobs, pipeline, schedule, events, notifications, profile, settings, ideas, analytics, learning, activation,
-          channelStrategy, operatorRuns, readiness, engagement, experiments,
+          channelStrategy, operatorRuns, readiness, engagement, experiments, opportunities,
+          recipes: listRecipes(),
+          captionStyles: listCaptionStyles(),
+          supportedLanguages: SUPPORTED_LANGUAGES,
           system: {
             version,
             initialized: this.isInitialized,
             setupRequired: this.setupRequired,
+            demoMode: this.demoMode,
+            localOnlyMode: this.localOnlyMode,
             uptime: process.uptime(),
             activeJobs: this.activeJobs.size,
             automationPaused: this.scheduler ? !this.scheduler.isEnabled : true,
@@ -601,7 +710,13 @@ class YouTubeAutomationAgent {
         await this.scenes.ensureManifest(bundle);
         bundle = await this.db.getProductionBundle(req.params.productionId);
       }
-      return res.json(this.decorateContentBundle(bundle));
+      const decorated = this.decorateContentBundle(bundle);
+      decorated.localizations = this.db.listProductionLocalizations
+        ? await this.db.listProductionLocalizations(bundle.id)
+        : [];
+      decorated.captionStyles = listCaptionStyles();
+      decorated.supportedLanguages = SUPPORTED_LANGUAGES;
+      return res.json(decorated);
     });
 
     this.app.get('/api/content/:productionId/scenes/:sceneId/estimate', async (req, res) => {
@@ -855,7 +970,11 @@ class YouTubeAutomationAgent {
         const resolved = path.resolve(filePath);
         const dataRoot = path.resolve(__dirname, 'data');
         const experimentRoot = path.resolve(__dirname, 'uploads', 'thumbnails');
-        const allowedPath = [dataRoot, experimentRoot]
+        const allowedRoots = [dataRoot, experimentRoot];
+        if (this.demoMode && this.demoAssetsDir) {
+          allowedRoots.push(path.resolve(this.demoAssetsDir));
+        }
+        const allowedPath = allowedRoots
           .some(root => resolved.startsWith(`${root}${path.sep}`));
         if (!allowedPath) return res.status(403).json({ error: 'Asset path is not allowed' });
         await fs.access(resolved);
@@ -1019,6 +1138,7 @@ class YouTubeAutomationAgent {
 
     this.app.post('/api/content/:productionId/publish-now', protect, async (req, res) => {
       try {
+        if (this.demoMode) return res.status(403).json({ error: 'Publishing to YouTube is disabled in interactive demo mode' });
         if (!this.agents.publishing) return res.status(503).json({ error: 'Publishing requires completed setup' });
         const result = await this.agents.publishing.emergencyPublish(req.params.productionId);
         await this.db.updateProductionStatus(req.params.productionId, result.status);
@@ -1278,6 +1398,212 @@ class YouTubeAutomationAgent {
     this.app.post('/api/notifications/:notificationId/read', protect, async (req, res) => {
       await this.db.markNotificationRead(req.params.notificationId);
       return res.json({ success: true });
+    });
+
+    // ── Channel Recipes & Caption Styles ──────────────────────────────────
+    this.app.get('/api/recipes', (_req, res) => {
+      return res.json({
+        success: true,
+        recipes: listRecipes(),
+        captionStyles: listCaptionStyles(),
+        supportedLanguages: SUPPORTED_LANGUAGES
+      });
+    });
+
+    // ── URL / GitHub Repo / Blog Ingest ───────────────────────────────────
+    this.app.post('/api/ingest-url', protect, async (req, res) => {
+      try {
+        const rawUrl = String(req.body?.url || '').trim();
+        const rawText = String(req.body?.text || '').trim();
+        let brief;
+        if (rawUrl) {
+          brief = await this.sourceIngest.ingestUrl(rawUrl);
+        } else if (rawText) {
+          brief = this.sourceIngest.ingestText({
+            title: req.body?.title,
+            text: rawText,
+            sourceUrl: req.body?.sourceUrl || null
+          });
+        } else {
+          return res.status(400).json({ success: false, error: 'Provide either a public url or source text' });
+        }
+        return res.json({ success: true, result: brief });
+      } catch (error) {
+        return res.status(error.status || 400).json({ success: false, error: error.message });
+      }
+    });
+
+    // ── Content Opportunity Radar (Outlier Finder) ────────────────────────
+    this.app.get('/api/opportunities', async (req, res) => {
+      try {
+        const status = req.query.status ? String(req.query.status) : 'all';
+        const limit = Number(req.query.limit || 50);
+        const opportunities = this.radar
+          ? await this.radar.listOpportunities({ status, limit })
+          : [];
+        return res.json({ success: true, result: opportunities });
+      } catch (error) {
+        return res.status(500).json({ success: false, error: error.message });
+      }
+    });
+
+    this.app.post('/api/opportunities/scan', protect, async (req, res) => {
+      try {
+        if (!this.radar) return res.status(503).json({ success: false, error: 'Opportunity Radar is not initialized' });
+        if (this.demoMode) {
+          const opportunities = await this.radar.listOpportunities({ limit: 50 });
+          return res.json({
+            success: true,
+            result: {
+              cached: true,
+              demoMode: true,
+              scannedAt: new Date().toISOString(),
+              discoveredCount: 0,
+              opportunities,
+              skippedSources: [{ source: 'youtube_live', reason: 'Demo sandbox uses pre-seeded outlier samples.' }]
+            }
+          });
+        }
+        const result = await this.radar.scan({
+          force: req.body?.force === true,
+          query: req.body?.query || null,
+          competitorChannelIds: Array.isArray(req.body?.competitorChannelIds) ? req.body.competitorChannelIds : undefined
+        });
+        return res.json({ success: true, result });
+      } catch (error) {
+        return res.status(error.status || 400).json({ success: false, error: error.message });
+      }
+    });
+
+    this.app.post('/api/opportunities/:id/approve', protect, async (req, res) => {
+      try {
+        if (!this.radar) return res.status(503).json({ success: false, error: 'Opportunity Radar is not initialized' });
+        const result = await this.radar.approveOpportunity(req.params.id, req.body || {});
+        return res.json({ success: true, result });
+      } catch (error) {
+        return res.status(error.status || 400).json({ success: false, error: error.message });
+      }
+    });
+
+    this.app.post('/api/opportunities/:id/dismiss', protect, async (req, res) => {
+      try {
+        if (!this.radar) return res.status(503).json({ success: false, error: 'Opportunity Radar is not initialized' });
+        const result = await this.radar.dismissOpportunity(req.params.id, req.body || {});
+        return res.json({ success: true, result });
+      } catch (error) {
+        return res.status(error.status || 400).json({ success: false, error: error.message });
+      }
+    });
+
+    // ── YouTube Feed Simulator ────────────────────────────────────────────
+    this.app.get('/api/content/:productionId/feed-preview', async (req, res) => {
+      try {
+        if (!this.feedSimulator) return res.status(503).json({ success: false, error: 'Feed simulator is not initialized' });
+        const result = await this.feedSimulator.simulateFeed(req.params.productionId, {
+          keyword: req.query.keyword ? String(req.query.keyword) : undefined,
+          includeLive: !this.demoMode && req.query.live !== '0'
+        });
+        return res.json({ success: true, result });
+      } catch (error) {
+        return res.status(error.status || 400).json({ success: false, error: error.message });
+      }
+    });
+
+    // ── Shareable Run Receipt Card ────────────────────────────────────────
+    this.app.get('/api/content/:productionId/receipt', async (req, res) => {
+      try {
+        if (!this.receipts) return res.status(503).json({ success: false, error: 'Run receipts are not initialized' });
+        const result = await this.receipts.buildReceipt(req.params.productionId);
+        return res.json({ success: true, result });
+      } catch (error) {
+        return res.status(error.status || 400).json({ success: false, error: error.message });
+      }
+    });
+
+    this.app.get('/api/content/:productionId/receipt.svg', async (req, res) => {
+      try {
+        if (!this.receipts) return res.status(503).send('Run receipts are not initialized');
+        const result = await this.receipts.buildReceipt(req.params.productionId);
+        res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+        res.setHeader('Content-Disposition', `inline; filename="receipt_${req.params.productionId}.svg"`);
+        return res.send(result.svg);
+      } catch (error) {
+        return res.status(error.status || 404).send(error.message);
+      }
+    });
+
+    // ── Multi-Platform Distribution Export Pack ───────────────────────────
+    this.app.get('/api/content/:productionId/export-pack', async (req, res) => {
+      try {
+        if (!this.exportPack) return res.status(503).json({ success: false, error: 'Export pack service is not initialized' });
+        const result = await this.exportPack.buildExportPack(req.params.productionId, { writeFiles: false });
+        return res.json({ success: true, result });
+      } catch (error) {
+        return res.status(error.status || 400).json({ success: false, error: error.message });
+      }
+    });
+
+    this.app.post('/api/content/:productionId/export-pack', protect, async (req, res) => {
+      try {
+        if (!this.exportPack) return res.status(503).json({ success: false, error: 'Export pack service is not initialized' });
+        const result = await this.exportPack.buildExportPack(req.params.productionId, { writeFiles: true });
+        return res.status(201).json({ success: true, result });
+      } catch (error) {
+        return res.status(error.status || 400).json({ success: false, error: error.message });
+      }
+    });
+
+    // ── Localization & Dubbing Studio ─────────────────────────────────────
+    this.app.get('/api/content/:productionId/localizations', async (req, res) => {
+      try {
+        const items = this.localization
+          ? await this.localization.listLocalizations(req.params.productionId)
+          : [];
+        return res.json({ success: true, result: items, supportedLanguages: SUPPORTED_LANGUAGES });
+      } catch (error) {
+        return res.status(error.status || 400).json({ success: false, error: error.message });
+      }
+    });
+
+    this.app.post('/api/content/:productionId/localizations', protect, async (req, res) => {
+      try {
+        if (!this.localization) return res.status(503).json({ success: false, error: 'Localization studio is not initialized' });
+        const result = await this.localization.createLocalization(req.params.productionId, req.body || {});
+        return res.status(201).json({ success: true, result });
+      } catch (error) {
+        return res.status(error.status || 400).json({ success: false, error: error.message });
+      }
+    });
+
+    this.app.patch('/api/content/:productionId/localizations/:locId', protect, async (req, res) => {
+      try {
+        if (!this.localization) return res.status(503).json({ success: false, error: 'Localization studio is not initialized' });
+        const result = await this.localization.updateLocalization(req.params.locId, req.body || {});
+        return res.json({ success: true, result });
+      } catch (error) {
+        return res.status(error.status || 400).json({ success: false, error: error.message });
+      }
+    });
+
+    this.app.post('/api/content/:productionId/localizations/:locId/approve', protect, async (req, res) => {
+      try {
+        if (!this.localization) return res.status(503).json({ success: false, error: 'Localization studio is not initialized' });
+        const result = await this.localization.approveLocalization(req.params.locId, req.body || {});
+        return res.json({ success: true, result });
+      } catch (error) {
+        return res.status(error.status || 400).json({ success: false, error: error.message });
+      }
+    });
+
+    this.app.post('/api/content/:productionId/localizations/:locId/publish', protect, async (req, res) => {
+      try {
+        if (this.demoMode) return res.status(403).json({ success: false, error: 'Publishing localizations is disabled in interactive demo mode' });
+        if (!this.localization) return res.status(503).json({ success: false, error: 'Localization studio is not initialized' });
+        const result = await this.localization.publishLocalization(req.params.locId, req.body || {});
+        return res.json({ success: true, result });
+      } catch (error) {
+        return res.status(error.status || 400).json({ success: false, error: error.message });
+      }
     });
   }
 
@@ -1864,8 +2190,12 @@ class YouTubeAutomationAgent {
       console.log(chalk.white('📅 Schedule: ') + chalk.cyan(`http://localhost:${PORT}/schedule`));
       console.log(chalk.white('📈 Analytics: ') + chalk.cyan(`http://localhost:${PORT}/analytics`));
       console.log(chalk.gray('─'.repeat(50)));
-      if (this.setupRequired) {
-        console.log(chalk.yellow('\n⚙️  Setup is required. The dashboard is available; run npm run walkthrough to enable generation.'));
+      if (this.demoMode) {
+        console.log(chalk.magenta('\n🧪 Interactive Demo Sandbox active — isolated temp database; YouTube publishing is disabled.'));
+      } else if (this.setupRequired) {
+        console.log(chalk.yellow('\n⚙️  Setup is required. The dashboard is available; run npm run walkthrough to enable generation (or npm run demo to explore).'));
+      } else if (this.localOnlyMode) {
+        console.log(chalk.cyan('\n🎬 Local Studio mode active — create real MP4s, Shorts, Export Packs, and Dubs locally without YouTube OAuth.'));
       } else {
         console.log(chalk.yellow('\n🤖 Automation is active. Approved content will be published on schedule.'));
       }
