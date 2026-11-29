@@ -81,8 +81,8 @@ function parseJSON(reply) {
 }
 
 // Second pass after scripting. Code finds the source passage that best matches each sentence and checks
-// its numbers; the model judges whether the passage states every fact in the sentence. Anything
-// unproven is flagged. A reviewer
+// that its numbers and nearly all its content words are there; the model only marks sentences that
+// state no facts and editorial-rule breaks. Anything unproven is flagged. A reviewer
 // can waive a flag with a note. Approval stays blocked until every flag is cleared or waived, and any
 // failure to run fails closed.
 class ClaimCheckService {
@@ -103,18 +103,15 @@ class ClaimCheckService {
   }
 
   groundingPrompt(items) {
-    return `You check a history YouTube narration against research sources.
-Each numbered sentence comes with the source passage that matches it best. For EVERY sentence return one entry:
+    return `You check a history YouTube narration. For EVERY numbered sentence return one entry:
 - "factual": true if it states a checkable fact (names, dates, numbers, events, causes, descriptions such as weather or time of day), false only for questions and transitions with no facts.
-- "supported": true only if the passage states every fact in the sentence. Be strict: a detail the passage does not state (a date, a name, the weather, a cause) means false.
-- "missing": the facts in the sentence that the passage does not state, or "".
 - "rule": the editorial rule the sentence breaks, or "" if none.
-Return only JSON: {"sentences": [{"id": 1, "factual": true, "supported": false, "missing": "", "rule": ""}]}
+Return only JSON: {"sentences": [{"id": 1, "factual": true, "rule": ""}]}
 
 Editorial rules:
 ${editorialRulesText()}
 
-${items.map(item => `${item.id}. Sentence: ${item.sentence}\n   Passage: ${item.match.passage || '(no matching passage)'}`).join('\n')}`;
+${items.map(item => `${item.id}. ${item.sentence}`).join('\n')}`;
   }
 
   // scenes: [{label, scriptText}] (the edited scene narration on a re-run); defaults to the script.
@@ -155,11 +152,11 @@ ${items.map(item => `${item.id}. Sentence: ${item.sentence}\n   Passage: ${item.
         if (coverage < MIN_COVERAGE) { flag('No research source states this', url ? { url, quote } : {}); continue; }
         const missingNumbers = numbersIn(item.sentence).filter(number => !hasNumber(normalize(quote), number));
         if (missingNumbers.length) { flag(`Numbers not in the source passage: ${missingNumbers.join(', ')}`, { url, quote }); continue; }
-        // The model judges paraphrase; code guards the numbers and that the passage is about this sentence.
-        const missing = String(answer?.missing || '').trim();
-        if (answer?.supported !== true || missing) {
-          flag(`Not stated in the source${missing ? `: ${missing.slice(0, 200)}` : absent.length ? `; words not in the passage: ${absent.join(', ')}` : ''}`, { url, quote });
-        }
+        // Support is decided in code: qwen2.5:7b judging it flagged true sentences and pasted one answer's
+        // reasons into the others (tested live). Sentences retold from the passage keep its words;
+        // embellishments ("a devastating blaze that would change history") do not.
+        const allowed = Math.floor(contentWords(item.sentence).length / 5);
+        if (absent.length > allowed) flag(`Words not in the closest source passage: ${absent.join(', ')}`, { url, quote });
       }
 
       // One entry per sentence; keep reviewer waivers for sentences that did not change.

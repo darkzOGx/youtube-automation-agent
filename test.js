@@ -1946,7 +1946,7 @@ class SystemTest {
       excerpt: 'In 79 AD, Mount Vesuvius erupted.',
       text: 'In 79 AD, Mount Vesuvius erupted, sending a cloud of tephra to a height of 33 km (21 mi), ejecting rock and ash at 1.5 million tons per second. Pompeii was buried under metres of ash and pumice. The remains of about 1,500 people have been found.' }];
     const narration = [
-      { label: 'Eruption', scriptText: 'Vesuvius sent ash to a height of 33 km at 1.5 million tons per second. Pompeii was buried under ash and lava. Subscribe for more! The cloud reached 40 km. Herculaneum was spared. This will surely happen again soon. The remains of some 1,500 victims were found.' },
+      { label: 'Eruption', scriptText: 'Vesuvius sent ash to a height of 33 km at 1.5 million tons per second. Pompeii was buried under ash and lava. Subscribe for more! The cloud reached 40 km. Herculaneum was spared. This will surely happen again soon. The remains of about 1,500 people have been found.' },
       { label: 'Call to action', scriptText: 'Like this video. Share it with a friend.' }
     ];
     const grounding = { sentences: [
@@ -1972,16 +1972,16 @@ class SystemTest {
     const failed = await run.check({ scenes: narration, sources: vesuvius });
     const reasons = Object.fromEntries(failed.unsupported.map(item => [item.claim, item.reason]));
     expect(failed.status === 'failed' && failed.checkedSentences === 7 && run.prompts.length === 1 && run.prompts[0].json === true, 'The check must cover every narrated sentence (not the call to action) in one JSON-mode call');
-    expect(run.prompts[0].text.includes('Passage: In 79 AD, Mount Vesuvius erupted, sending a cloud'), 'The prompt must carry the passage code found in the full article text');
+    expect(run.prompts[0].text.includes('2. Pompeii was buried under ash and lava.') && !run.prompts[0].text.includes('tephra'), 'The model gets the sentences only; code does the source matching');
     expect(!reasons['Vesuvius sent ash to a height of 33 km at 1.5 million tons per second.'], 'A sentence backed by a passage with its numbers must not be flagged');
-    expect(!reasons['The remains of some 1,500 victims were found.'], 'A paraphrase the model confirms, with its numbers in the passage, must pass');
-    expect(/Not stated in the source: lava/.test(reasons['Pompeii was buried under ash and lava.']), 'A detail missing from the passage (lava) must be flagged');
-    expect(/Numbers not in the source passage: 40/.test(reasons['The cloud reached 40 km.']), 'A number missing from the passage must be flagged even when the model says supported');
-    expect(/No research source states this/.test(reasons['Herculaneum was spared.']), 'A sentence no source passage matches must be flagged even when the model says supported');
+    expect(!reasons['The remains of about 1,500 people have been found.'], 'A sentence whose words and numbers are in one passage (from the full article text) must pass');
+    expect(/Words not in the closest source passage: lava/.test(reasons['Pompeii was buried under ash and lava.']), 'A detail missing from the passage (lava) must be flagged');
+    expect(/Numbers not in the source passage: 40/.test(reasons['The cloud reached 40 km.']), 'A number missing from the passage must be flagged');
+    expect(/No research source states this/.test(reasons['Herculaneum was spared.']), 'A sentence no source passage matches must be flagged');
     expect(/editorial rule/.test(reasons['This will surely happen again soon.']) && !reasons['Subscribe for more!'], 'Rule breaks are flagged; non-factual sentences are not');
     const many = checker(JSON.stringify({ sentences: [] }), JSON.stringify({ sentences: [] }));
-    const skipped = await many.check({ scenes: [{ label: 'Long', scriptText: 'Vesuvius erupted in 79 AD. '.repeat(9) }], sources: vesuvius });
-    expect(many.prompts.length === 2 && skipped.unsupported.length === 1, 'Nine sentences must go in two batches, and unanswered sentences must be flagged');
+    const skipped = await many.check({ scenes: [{ label: 'Long', scriptText: 'Herculaneum was spared. '.repeat(9) }], sources: vesuvius });
+    expect(many.prompts.length === 2 && skipped.unsupported.length === 1, 'Nine sentences must go in two batches, and unanswered ones are still checked against the sources');
 
     // Waivers: a note is required, every flag must be cleared, and waivers survive a re-run of unchanged text.
     const lava = failed.unsupported.find(item => /lava/.test(item.claim));
@@ -1994,7 +1994,7 @@ class SystemTest {
     expect(waived.status === 'passed' && /waived by a reviewer/.test(waived.message), 'Waiving every flag must pass the check');
     const rerun = await checker(JSON.stringify(grounding)).check({ scenes: narration, sources: vesuvius, previous: waived });
     expect(rerun.status === 'passed' && rerun.waivers.length === waived.waivers.length, 'Waivers must carry over for unchanged sentences');
-    const edited = await checker(JSON.stringify(grounding)).check({ scenes: [{ label: 'Eruption', scriptText: narration[0].scriptText.replace('lava', 'pumice') }], sources: vesuvius, previous: waived });
+    const edited = await checker(JSON.stringify(grounding)).check({ scenes: [{ label: 'Eruption', scriptText: narration[0].scriptText.replace('lava', 'mud') }], sources: vesuvius, previous: waived });
     expect(edited.status === 'failed', 'Changed narration must be checked again, not inherit a waiver');
 
     // Fail closed.
