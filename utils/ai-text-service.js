@@ -205,6 +205,17 @@ class AITextService {
     return { ok: true, message: `Ollama is running at ${root} with model ${this.model}.` };
   }
 
+  // Streams the reply. A non-streamed request sends no response headers until the whole answer is
+  // generated, and Node's fetch (undici) drops a request after 5 minutes without headers, whatever
+  // the SDK timeout says; long CPU-only generations hit that. Streaming sends headers at once.
+  async _ollamaCompletion(request) {
+    const response = await this.client.chat.completions.create({ ...request, stream: true });
+    if (!response || typeof response[Symbol.asyncIterator] !== 'function') return this._extractContent(response);
+    let text = '';
+    for await (const chunk of response) text += chunk?.choices?.[0]?.delta?.content || '';
+    return text;
+  }
+
   async _generateOllama(prompt, { model, maxTokens, temperature, json }) {
     const request = {
       model,
@@ -213,20 +224,20 @@ class AITextService {
       max_tokens: maxTokens,
     };
     if (!json) {
-      return this._extractContent(await this.client.chat.completions.create(request));
+      return this._ollamaCompletion(request);
     }
 
     // Ollama maps json_object to its format: "json" constrained decoding.
     request.response_format = { type: 'json_object' };
-    const first = this._extractContent(await this.client.chat.completions.create(request));
+    const first = await this._ollamaCompletion(request);
     if (isValidJSON(first)) return first;
 
     this.logger.warn('Ollama returned invalid JSON; retrying once with a stricter prompt');
-    const retry = this._extractContent(await this.client.chat.completions.create({
+    const retry = await this._ollamaCompletion({
       ...request,
       messages: [{ role: 'system', content: OLLAMA_STRICT_JSON_INSTRUCTION }, ...request.messages],
       temperature: Math.min(temperature, 0.2),
-    }));
+    });
     if (!isValidJSON(retry)) {
       throw new Error(`Ollama model ${model} returned invalid JSON twice. Try a larger model or raise maxTokens.`);
     }

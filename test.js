@@ -1137,13 +1137,15 @@ class SystemTest {
         { title: 'Numbers', content: ['The ash was about six metres deep.'] }
       ] } };
       prompts.length = 0;
-      replies.push(JSON.stringify({ category: 'disaster', blocks: [
+      const partial = JSON.stringify({ category: 'disaster', blocks: [
         { id: 1, type: 'title', sources: [], props: { text: 'Vesuvius' } },
         { id: 3, type: 'chart', sources: ['https://en.wikipedia.org/wiki/Pompeii'], props: { kind: 'bars', title: 'Depth', items: [{ label: 'Ash', value: 6 }] } }
-      ] }));
+      ] });
+      replies.push(partial, partial);
       const patched = await provider.buildEpisode(threeBlocks);
       const [skipped, chart] = [patched.chapters[1].scenes[0], patched.chapters[2].scenes[0]];
-      expect(prompts.length === 1 && skipped.type === 'title' && skipped.narration === 'Ash fell on Pompeii.', 'A skipped block must become a title card with its narration');
+      expect(prompts.length === 2 && /also return blocks 2/.test(prompts[1]) && prompts[0].includes('Return exactly 3 entries'), 'A reply covering too few blocks must be asked for once more');
+      expect(skipped.type === 'title' && skipped.narration === 'Ash fell on Pompeii.', 'A block still skipped must become a title card with its narration');
       expect(chart.type === 'title' && chart.narration === 'The ash was about six metres deep.', 'A scene the engine schema rejects must be replaced');
 
       // Long sections are split, but a chapter never exceeds the engine's 12 scenes.
@@ -3129,6 +3131,18 @@ class SystemTest {
       };
       if (await service.generateText('hi', { maxTokens: 64 }) !== 'plain words' || calls.length !== 1 || calls[0].response_format || calls[0].max_tokens !== 64) {
         throw new Error('Plain Ollama generation sent an unexpected request');
+      }
+
+      // Replies are streamed (Node's fetch drops a request after 5 minutes without response headers).
+      calls.length = 0;
+      service.client.chat.completions.create = async (params) => {
+        calls.push(params);
+        return (async function* chunks() {
+          for (const piece of ['{"ti', 'tle":', '"streamed"}']) yield { choices: [{ delta: { content: piece } }] };
+        })();
+      };
+      if (await service.generateText('json please', { json: true }) !== '{"title":"streamed"}' || calls[0].stream !== true) {
+        throw new Error('Ollama replies must be requested as a stream and joined');
       }
 
       // JSON: Ollama's JSON mode is requested and valid output returns at once.

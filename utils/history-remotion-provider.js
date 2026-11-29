@@ -211,7 +211,7 @@ class HistoryRemotionProvider extends VideoProvider {
       : 'No photos are available: do not use photo scenes.';
     return [
       'You choose the visuals for a 2D animated history explainer. The narration below is fixed: do not write or change it.',
-      `For EVERY numbered narration block choose one scene. Reply with only JSON:\n{"category": "${CATEGORIES.join('|')}", "blocks": [{"id": 1, "type": "map", "sources": ["url"], "date": "", "props": {}}]}`,
+      `There are ${blocks.length} narration blocks. Return exactly ${blocks.length} entries in "blocks", one for each id from 1 to ${blocks.length}. Reply with only JSON, for example:\n{"category": "${CATEGORIES.join('|')}", "blocks": [{"id": 1, "type": "map", "sources": ["url"], "date": "1666", "props": {}}, {"id": 2, "type": "photo", "sources": ["url"], "date": "", "props": {}}]}`,
       SCENE_SPEC,
       '"sources": the listed URLs that state the facts in that block ([] only for title and character). "date": an optional short tag such as "1666". Mix the scene types.',
       `Editorial rules:\n${editorialRulesText()}`,
@@ -320,6 +320,14 @@ class HistoryRemotionProvider extends VideoProvider {
         parsed = JSON.parse(String(reply).trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/, ''));
       } catch (error) {
         issues = `- the reply was not valid JSON (${error.message})`;
+        continue;
+      }
+      // Filling a few skipped blocks is fine; a reply that covers only a few blocks is asked for again once.
+      const answered = new Set((Array.isArray(parsed?.blocks) ? parsed.blocks : []).filter(item => item?.type).map(item => Number(item.id)));
+      const skipped = blocks.filter(block => !answered.has(block.id)).map(block => block.id);
+      if (attempt === 1 && skipped.length > blocks.length / 4) {
+        issues = `- you returned scenes for ${blocks.length - skipped.length} of ${blocks.length} blocks; also return blocks ${skipped.join(', ')}`;
+        this.logger.warn(`episode.json covered too few blocks (attempt 1):\n${issues}`);
         continue;
       }
       const { episode, origin, repairs } = this.assembleEpisode(script, blocks, parsed, sceneSchema);
