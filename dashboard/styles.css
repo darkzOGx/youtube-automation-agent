@@ -981,3 +981,7 @@ body.scrolled .topbar { border-color: rgba(151, 167, 195, .32); }
 .comment-card { border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: grid; gap: 8px; margin-bottom: 12px; }
 .comment-original { opacity: 0.8; font-size: 0.9rem; white-space: pre-wrap; margin: 0; }
 .comment-card textarea { width: 100%; min-height: 72px; resize: vertical; }
+.claim-check-list li { display: grid; gap: 4px; justify-items: start; }
+.claim-check-list li.waived { opacity: .65; }
+.claim-check-list blockquote { margin: 0; padding: 4px 10px; border-left: 2px solid var(--line-strong); color: var(--muted); font-size: 12px; }
+.waiver-note { color: var(--green); font-size: 12px; }

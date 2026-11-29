@@ -949,19 +949,25 @@ class YouTubeAutomationAgent {
         const claimCheck = await this.claimCheck.check({
           script: bundle.script,
           scenes: bundle.scenes,
-          sources: bundle.strategy?.researchSources || []
+          sources: bundle.strategy?.researchSources || [],
+          previous: bundle.script?.claimCheck
         });
-        await this.db.saveProductionSnapshot({ ...bundle, script: { ...bundle.script, claimCheck } });
-        const updated = await this.db.getProductionBundle(bundle.id);
-        const quality = await this.operator.runQualityChecks({ ...updated, scheduledPublishTime: updated.scheduled_publish_time }, await this.db.getChannelProfile() || {});
-        await this.db.saveContentReview(bundle.id, {
-          status: quality.passed ? 'needs_review' : 'needs_attention',
-          editorData: updated.editorData,
-          qualityChecks: quality.checks,
-          reviewNotes: quality.passed ? null : `Blocking checks failed: ${quality.blockingFailures.join(', ')}`,
-          reviewedAt: null
-        });
-        return res.json({ success: true, claimCheck });
+        return res.json({ success: true, claimCheck: await this.saveClaimCheck(bundle, claimCheck) });
+      } catch (error) {
+        return res.status(error.status || 500).json({ success: false, error: error.message });
+      }
+    });
+
+    // A reviewer who verified a flagged claim by hand records how; approval counts it as cleared.
+    this.app.post('/api/content/:productionId/claim-check/waive', protect, async (req, res) => {
+      try {
+        const bundle = await this.db.getProductionBundle(req.params.productionId);
+        if (!bundle) return res.status(404).json({ error: 'Content not found' });
+        if (bundle.review_status === 'approved' || bundle.schedule) {
+          return res.status(409).json({ error: 'The claim check is locked after content is approved or scheduled' });
+        }
+        const claimCheck = ClaimCheckService.waive(bundle.script?.claimCheck, String(req.body?.claimId || ''), req.body?.note);
+        return res.json({ success: true, claimCheck: await this.saveClaimCheck(bundle, claimCheck) });
       } catch (error) {
         return res.status(error.status || 500).json({ success: false, error: error.message });
       }
@@ -1803,6 +1809,21 @@ class YouTubeAutomationAgent {
     });
   }
 
+  // Stores a claim-check result on the script and refreshes the review's quality checks.
+  async saveClaimCheck(bundle, claimCheck) {
+    await this.db.saveProductionSnapshot({ ...bundle, script: { ...bundle.script, claimCheck } });
+    const updated = await this.db.getProductionBundle(bundle.id);
+    const quality = await this.operator.runQualityChecks({ ...updated, scheduledPublishTime: updated.scheduled_publish_time }, await this.db.getChannelProfile() || {});
+    await this.db.saveContentReview(bundle.id, {
+      status: quality.passed ? 'needs_review' : 'needs_attention',
+      editorData: updated.editorData,
+      qualityChecks: quality.checks,
+      reviewNotes: quality.passed ? null : `Blocking checks failed: ${quality.blockingFailures.join(', ')}`,
+      reviewedAt: null
+    });
+    return claimCheck;
+  }
+
   async approveContent(productionId, input) {
     const bundle = await this.db.getProductionBundle(productionId);
     if (!bundle) {
@@ -1829,7 +1850,7 @@ class YouTubeAutomationAgent {
     // Content made before the claim check existed has none and keeps the earlier review rules.
     const claimCheck = bundle.script?.claimCheck;
     if (claimCheck && claimCheck.status !== 'passed') {
-      const error = new Error(`Approval is blocked by the claim check (${claimCheck.message}). Fix the narration, then re-run the claim check.`);
+      const error = new Error(`Approval is blocked by the claim check (${claimCheck.message}). Fix the narration and re-run the claim check, or waive a claim you verified by hand with a note.`);
       error.status = 409;
       throw error;
     }

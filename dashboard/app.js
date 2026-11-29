@@ -951,7 +951,8 @@ function sceneSourceLinks(item, scene) {
 
 function renderSceneSources(item, scene) {
   const links = sceneSourceLinks(item, scene);
-  const unsupported = (item.script?.claimCheck?.unsupported || []).filter(entry => entry.scene === scene.label);
+  const waived = new Set((item.script?.claimCheck?.waivers || []).map(waiver => waiver.claimId));
+  const unsupported = (item.script?.claimCheck?.unsupported || []).filter(entry => entry.scene === scene.label && !waived.has(entry.id));
   return `<aside class="scene-source-links" aria-label="Sources for this narration">
     <span>Sources for this narration</span>
     ${links.length
@@ -968,7 +969,17 @@ function renderClaimCheck(item, canReview = true) {
   return `<section class="claim-check-panel ${passed ? '' : 'attention'}">
     <div class="panel-heading"><div><p class="eyebrow">CLAIM CHECK</p><h3>${passed ? 'Every claim has a source' : 'Approval is blocked'}</h3><p>${escapeHTML(String(check.message || '').replace(/\.?$/, '.'))} Fix the narration in the scenes below, save each scene, then re-run the check.</p></div>
     <span class="status ${passed ? 'success' : 'warning'}">${escapeHTML(check.status)}</span></div>
-    ${(check.unsupported || []).length ? `<ul class="claim-check-list">${check.unsupported.map(entry => `<li><strong>${escapeHTML(entry.scene || 'Scene')}:</strong> ${escapeHTML(entry.claim)}${entry.reason ? ` <em>${escapeHTML(entry.reason)}</em>` : ''}</li>`).join('')}</ul>` : ''}
+    ${(check.unsupported || []).length ? `<ul class="claim-check-list">${check.unsupported.map(entry => {
+      const waiver = (check.waivers || []).find(item => item.claimId === entry.id);
+      const source = /^https?:\/\//i.test(entry.url || '') ? ` <a href="${escapeHTML(entry.url)}" target="_blank" rel="noopener noreferrer">source</a>` : '';
+      return `<li class="${waiver ? 'waived' : ''}"><strong>${escapeHTML(entry.scene || 'Scene')}:</strong> ${escapeHTML(entry.claim)}
+        <em>${escapeHTML(entry.reason || '')}</em>
+        ${entry.quote ? `<blockquote>${escapeHTML(entry.quote)}${source}</blockquote>` : source}
+        ${waiver
+          ? `<span class="waiver-note">Waived: ${escapeHTML(waiver.note)}</span>`
+          : canReview && entry.id ? `<button type="button" class="text-button" data-waive-claim="${escapeHTML(entry.id)}" data-production="${escapeHTML(item.id)}">Waive with note</button>` : ''}
+      </li>`;
+    }).join('')}</ul>` : ''}
     <p class="meta-line">Checked ${escapeHTML(check.checkedAt || '')}${check.model ? ` · ${escapeHTML(check.model)}` : ''}</p>
     ${canReview ? `<button type="button" class="button secondary small" data-claim-check="${escapeHTML(item.id)}">Re-run claim check</button>` : ''}
   </section>`;
@@ -1595,6 +1606,23 @@ document.addEventListener('click', async event => {
     } catch (error) {
       showToast(error.message, 'error');
       claimCheck.disabled = false;
+    }
+    return;
+  }
+
+  const waiveClaim = event.target.closest('[data-waive-claim]');
+  if (waiveClaim) {
+    const productionId = waiveClaim.dataset.production;
+    const note = prompt('How did you verify this claim? (at least 10 characters; saved with the review)');
+    if (note === null) return;
+    try {
+      await api(`/api/content/${encodeURIComponent(productionId)}/claim-check/waive`, {
+        method: 'POST',
+        body: JSON.stringify({ claimId: waiveClaim.dataset.waiveClaim, note })
+      });
+      await refreshContentDialog(productionId, 'Claim waived with your note.');
+    } catch (error) {
+      showToast(error.message, 'error');
     }
     return;
   }

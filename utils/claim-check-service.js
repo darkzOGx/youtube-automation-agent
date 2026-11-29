@@ -1,10 +1,68 @@
+const crypto = require('crypto');
 const { AITextService } = require('./ai-text-service');
 const { Logger } = require('./logger');
 const { scriptScenes } = require('./scene-repair-service');
-const { editorialRulesText, sourcesForPrompt } = require('./editorial-rules');
+const { editorialRulesText } = require('./editorial-rules');
 
-// Second pass after scripting: a local Ollama model lists every narration claim that no research
-// source supports. Approval stays blocked until a check passes, so any failure here fails closed.
+const MIN_WAIVER_NOTE = 10;
+
+// Comparison form: lower case, straight quotes, single spaces, no thousands separators.
+function normalize(text) {
+  return String(text || '').toLowerCase()
+    .replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, '-')
+    .replace(/(\d),(?=\d{3}\b)/g, '$1')
+    .replace(/\s+/g, ' ').trim();
+}
+
+function numbersIn(text) {
+  return [...new Set(normalize(text).match(/\d+(?:\.\d+)?/g) || [])];
+}
+
+// Whole-number match: "5" is not found inside "1.5" or "150".
+function hasNumber(text, number) {
+  return new RegExp(`(^|[^\\d.])${number.replace('.', '\\.')}(?![\\d]|\\.\\d)`).test(text);
+}
+
+// Linking words and common verbs carry no checkable fact, so their absence from a source means nothing.
+const STOP_WORDS = new Set(('the and for from with that this these those was were are been being its their his her into onto over under ' +
+  'about than then also very more most such only just not but yet per one ones many much some other others each every both ' +
+  'after before during while which who whom whose where when what how why have has had made make makes become became becoming ' +
+  'sent send including include includes included leading lead led several there here they them it\'s can could would should ' +
+  'may might will did does done get got went came come take took known called still even well like').split(' '));
+
+function contentWords(text) {
+  return [...new Set(normalize(text).replace(/[^a-z0-9\s'-]/g, ' ').split(' ')
+    .map(word => word.replace(/^['-]+|['-]+$/g, ''))
+    .filter(word => word.length >= 3 && !/^\d/.test(word) && !STOP_WORDS.has(word)))];
+}
+
+// Rough stem so "buried"/"burying"/"bury" and "layer"/"layers" match.
+function stem(word) {
+  return word.replace(/(ies|ied)$/, 'y').replace(/(ing|ed|es|s)$/, '').replace(/(.)\1$/, '$1');
+}
+
+function hasWord(text, word) {
+  const target = stem(word);
+  return String(text || '').split(/[^a-z0-9'-]+/).some(candidate => candidate && stem(candidate) === target);
+}
+
+function sentencesOf(text) {
+  return String(text || '').split(/(?<=[.!?])\s+(?=["'(“]?[A-Z0-9])/).map(item => item.trim()).filter(Boolean);
+}
+
+function claimId(scene, sentence) {
+  return crypto.createHash('sha1').update(`${scene}\n${normalize(sentence)}`).digest('hex').slice(0, 16);
+}
+
+function parseJSON(reply) {
+  return JSON.parse(String(reply).trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/, ''));
+}
+
+// Second pass after scripting. The model must back each factual sentence with a verbatim quote from a
+// research source; the code checks the quote, the sentence's numbers and its words against the fetched
+// source text. Anything unproven is flagged. A reviewer
+// can waive a flag with a note. Approval stays blocked until every flag is cleared or waived, and any
+// failure to run fails closed.
 class ClaimCheckService {
   constructor(credentials = {}, options = {}) {
     this.credentials = credentials?.credentials || credentials || {};
@@ -22,50 +80,99 @@ class ClaimCheckService {
     return this.textService;
   }
 
-  prompt(scenes, sources) {
-    return `You are a strict fact checker for a history YouTube video.
-For every factual claim in the narration below, check whether one of the research sources states it.
-Return only JSON: {"unsupported": [{"scene": "scene label", "claim": "the exact claim text from the narration", "reason": "why no source supports it"}]}
-Return {"unsupported": []} when every factual claim is supported. Ignore greetings, questions and calls to subscribe.
-Also list claims that break these editorial rules:
+  groundingPrompt(sentences, sources) {
+    return `You check a history YouTube narration against research sources.
+For EVERY numbered sentence return one entry:
+- "factual": true if it states a checkable fact (names, dates, numbers, events, causes), false for greetings, questions, opinions-free transitions and calls to subscribe.
+- "url": the source URL that states the fact, or "" if none does.
+- "quote": the shortest passage copied EXACTLY, word for word, from that source that states the fact, or "" if none does. Never paraphrase the quote.
+- "rule": the editorial rule the sentence breaks, or "" if none.
+Return only JSON: {"sentences": [{"id": 1, "factual": true, "url": "", "quote": "", "rule": ""}]}
+
+Editorial rules:
 ${editorialRulesText()}
 
 Research sources:
-${sourcesForPrompt(sources)}
+${sources.map(source => `[${source.url}]\n${source.excerpt || '(no text fetched)'}`).join('\n\n') || 'none'}
 
-Narration:
-${scenes.map(scene => `[${scene.label}] ${scene.scriptText}`).join('\n')}`;
+Narration sentences:
+${sentences.map(item => `${item.id}. ${item.sentence}`).join('\n')}`;
   }
 
   // scenes: [{label, scriptText}] (the edited scene narration on a re-run); defaults to the script.
-  async check({ script = {}, sources = [], scenes = null } = {}) {
-    const narration = (scenes?.length ? scenes : scriptScenes(script))
-      .map(scene => ({ label: String(scene.label || 'Scene'), scriptText: String(scene.scriptText || '').trim() }))
-      .filter(scene => scene.scriptText);
-    const result = { checkedAt: this.now().toISOString(), status: 'error', unsupported: [], message: '', model: null };
+  // previous: the last result, whose waivers carry over to unchanged sentences.
+  async check({ script = {}, sources = [], scenes = null, previous = null } = {}) {
+    const sentences = [];
+    for (const scene of (scenes?.length ? scenes : scriptScenes(script))) {
+      const label = String(scene.label || 'Scene');
+      for (const sentence of sentencesOf(scene.scriptText)) sentences.push({ id: sentences.length + 1, scene: label, sentence });
+    }
+    const sourceText = new Map(sources.filter(source => source?.url).map(source => [source.url, normalize(source.excerpt)]));
+    const result = { checkedAt: this.now().toISOString(), status: 'error', unsupported: [], waivers: [], checkedSentences: sentences.length, message: '', model: null };
     const service = this.ollama();
     result.model = service.model || null;
     try {
       const status = await service.checkOllama();
       if (!status.ok) throw new Error(status.message);
-      const reply = await service.generateText(this.prompt(narration, sources), { json: true, maxTokens: 2048, temperature: 0 });
-      const parsed = JSON.parse(String(reply).trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/, ''));
-      if (!Array.isArray(parsed?.unsupported)) throw new Error('The claim check reply had no "unsupported" list');
-      result.unsupported = parsed.unsupported.slice(0, 50).map(item => ({
-        scene: String(item?.scene || '').slice(0, 120),
-        claim: String(item?.claim || '').trim().slice(0, 1000),
-        reason: String(item?.reason || '').trim().slice(0, 500)
-      })).filter(item => item.claim);
-      result.status = result.unsupported.length ? 'failed' : 'passed';
-      result.message = result.unsupported.length
-        ? `${result.unsupported.length} claim${result.unsupported.length === 1 ? '' : 's'} without a matching source`
-        : 'Every factual claim maps to a research source';
+      const grounding = parseJSON(await service.generateText(this.groundingPrompt(sentences, sources), { json: true, maxTokens: 4096, temperature: 0 }));
+      if (!Array.isArray(grounding?.sentences)) throw new Error('The grounding reply had no "sentences" list');
+      const answers = new Map(grounding.sentences.map(item => [Number(item?.id), item]));
+
+      const flags = [];
+      for (const item of sentences) {
+        const answer = answers.get(item.id);
+        const flag = (reason, extra = {}) => flags.push({ id: claimId(item.scene, item.sentence), scene: item.scene, claim: item.sentence, reason, ...extra });
+        if (answer?.rule) flag(`Breaks an editorial rule: ${String(answer.rule).slice(0, 200)}`);
+        // A sentence the model skipped is treated as factual: unproven means flagged.
+        if (answer && answer.factual === false) continue;
+        const url = String(answer?.url || '');
+        const quote = String(answer?.quote || '').trim();
+        const text = sourceText.get(url);
+        if (!quote || !url) { flag('No research source states this'); continue; }
+        if (text === undefined) { flag('Cites a URL that is not one of the research sources', { url, quote }); continue; }
+        if (!text) { flag('The source text was not fetched, so the quote cannot be verified', { url, quote }); continue; }
+        if (!text.includes(normalize(quote))) { flag('The quoted passage is not in the source', { url, quote }); continue; }
+        const missingNumbers = numbersIn(item.sentence).filter(number => !hasNumber(text, number));
+        if (missingNumbers.length) { flag(`Numbers not in the source: ${missingNumbers.join(', ')}`, { url, quote }); continue; }
+        // Detail check in code: a 7B model judging "does the quote cover every detail?" reported the
+        // quote's extra details instead (tested live). Words the source never uses are what it missed.
+        const absent = contentWords(item.sentence).filter(word => !hasWord(text, word));
+        if (absent.length) flag(`Words not found in the source: ${absent.join(', ')}`, { url, quote });
+      }
+
+      // One entry per sentence; keep reviewer waivers for sentences that did not change.
+      result.unsupported = [...new Map(flags.map(item => [item.id, item])).values()].slice(0, 100);
+      const flagged = new Set(result.unsupported.map(item => item.id));
+      result.waivers = (previous?.waivers || []).filter(waiver => flagged.has(waiver.claimId));
+      return ClaimCheckService.summarize(result);
     } catch (error) {
       result.message = `Claim check could not run: ${error.message}. Start Ollama and re-run the claim check.`;
       this.logger.warn(result.message);
+      return result;
     }
+  }
+
+  // Records a reviewer's note for one flagged claim and recomputes the status.
+  static waive(claimCheck, claimIdToWaive, note) {
+    const text = String(note || '').trim();
+    if (text.length < MIN_WAIVER_NOTE) throw Object.assign(new Error(`A waiver needs a note of at least ${MIN_WAIVER_NOTE} characters saying how the claim was verified`), { status: 400 });
+    if (!claimCheck || claimCheck.status === 'error') throw Object.assign(new Error('Re-run the claim check before waiving claims'), { status: 409 });
+    if (!(claimCheck.unsupported || []).some(item => item.id === claimIdToWaive)) throw Object.assign(new Error('That claim is not flagged by the current claim check'), { status: 404 });
+    const waivers = (claimCheck.waivers || []).filter(waiver => waiver.claimId !== claimIdToWaive);
+    waivers.push({ claimId: claimIdToWaive, note: text.slice(0, 1000), waivedAt: new Date().toISOString() });
+    return ClaimCheckService.summarize({ ...claimCheck, waivers });
+  }
+
+  static summarize(result) {
+    const waived = new Set((result.waivers || []).map(waiver => waiver.claimId));
+    const open = (result.unsupported || []).filter(item => !waived.has(item.id)).length;
+    const waivedCount = (result.unsupported || []).length - open;
+    result.status = open ? 'failed' : 'passed';
+    result.message = open
+      ? `${open} claim${open === 1 ? '' : 's'} without a verified source${waivedCount ? ` (${waivedCount} waived)` : ''}`
+      : waivedCount ? `Every flagged claim was waived by a reviewer (${waivedCount})` : 'Every factual sentence is backed by a verified source quote';
     return result;
   }
 }
 
-module.exports = { ClaimCheckService };
+module.exports = { ClaimCheckService, normalize, numbersIn, sentencesOf, claimId, contentWords, hasWord };

@@ -1839,18 +1839,57 @@ class SystemTest {
     expect(JSON.stringify(script.mainContent.sections[0].sourceUrls) === JSON.stringify([research.sources[0].url]), 'Section sources must be limited to research URLs');
 
     // Claim check: failed, passed, and fail-closed when Ollama is down or replies badly.
-    const checker = reply => new ClaimCheckService({}, { textService: {
-      model: 'qwen2.5:7b',
-      checkOllama: async () => ({ ok: reply !== 'down', message: 'Ollama server did not respond' }),
-      generateText: async (text, options) => { checker.lastPrompt = text; checker.lastJson = options.json; return reply; }
-    } });
-    const failed = await checker(JSON.stringify({ unsupported: [{ scene: 'The eruption', claim: 'The ash cloud was 1000 km tall.', reason: 'No source' }] })).check({ script, sources: research.sources });
-    expect(failed.status === 'failed' && failed.unsupported[0].scene === 'The eruption' && checker.lastJson === true, 'Unsupported claims must fail the check (JSON mode)');
-    expect(checker.lastPrompt.includes('[The eruption] Vesuvius erupted in 79 AD.') && checker.lastPrompt.includes(research.sources[0].url), 'The check must see scene narration and sources');
-    const passed = await checker('{"unsupported": []}').check({ scenes: [{ label: 'Edited', scriptText: 'Vesuvius erupted in 79 AD.' }], sources: research.sources });
-    expect(passed.status === 'passed' && checker.lastPrompt.includes('[Edited]'), 'A re-run must check the edited scene narration');
+    // The cases from the Oracle server run: a true claim that was wrongly flagged, and "lava" that was missed.
+    const vesuvius = [{ url: 'https://en.wikipedia.org/wiki/Vesuvius', title: 'Vesuvius',
+      excerpt: 'In 79 AD, Mount Vesuvius erupted, sending a cloud of tephra to a height of 33 km (21 mi), ejecting rock and ash at 1.5 million tons per second. The remains of about 1,500 people have been found.' }];
+    const narration = [{ label: 'Eruption', scriptText: 'Vesuvius sent ash to a height of 33 km at 1.5 million tons per second. Pompeii was buried under ash and lava. Subscribe for more! The cloud reached 40 km. Herculaneum was spared. This will surely happen again soon.' }];
+    const url = vesuvius[0].url;
+    const grounding = { sentences: [
+      { id: 1, factual: true, url, quote: 'a height of 33 km (21 mi), ejecting rock and ash at 1.5 million tons per second', rule: '' },
+      { id: 2, factual: true, url, quote: 'In 79 AD, Mount Vesuvius erupted', rule: '' },
+      { id: 3, factual: false, url: '', quote: '', rule: '' },
+      { id: 4, factual: true, url, quote: 'a height of 33 km', rule: '' },
+      { id: 5, factual: true, url, quote: 'Herculaneum was not affected', rule: '' },
+      { id: 6, factual: false, url: '', quote: '', rule: 'No predictions about the future.' }
+    ] };
+    const checker = (...replies) => {
+      const prompts = [];
+      const service = new ClaimCheckService({}, { textService: {
+        model: 'qwen2.5:7b',
+        checkOllama: async () => ({ ok: replies[0] !== 'down', message: 'Ollama server did not respond' }),
+        generateText: async (text, options) => { prompts.push({ text, json: options.json }); return replies.shift(); }
+      } });
+      service.prompts = prompts;
+      return service;
+    };
+    const run = checker(JSON.stringify(grounding));
+    const failed = await run.check({ scenes: narration, sources: vesuvius });
+    const reasons = Object.fromEntries(failed.unsupported.map(item => [item.claim, item.reason]));
+    expect(failed.status === 'failed' && failed.checkedSentences === 6 && run.prompts.length === 1 && run.prompts[0].json === true, 'The check must cover every sentence in one JSON-mode call');
+    expect(!reasons['Vesuvius sent ash to a height of 33 km at 1.5 million tons per second.'], 'A sentence backed by a verified quote and its numbers must not be flagged');
+    expect(/Words not found in the source: .*lava/.test(reasons['Pompeii was buried under ash and lava.']), 'A detail missing from the quote (lava) must be flagged');
+    expect(/Numbers not in the source: 40/.test(reasons['The cloud reached 40 km.']), 'A number missing from the source must be flagged');
+    expect(/quoted passage is not in the source/.test(reasons['Herculaneum was spared.']), 'An invented quote must be flagged');
+    expect(/editorial rule/.test(reasons['This will surely happen again soon.']) && !reasons['Subscribe for more!'], 'Rule breaks are flagged; non-factual sentences are not');
+
+    // Waivers: a note is required, every flag must be cleared, and waivers survive a re-run of unchanged text.
+    const lava = failed.unsupported.find(item => /lava/.test(item.claim));
+    let shortNote = null;
+    try { ClaimCheckService.waive(failed, lava.id, 'ok'); } catch (error) { shortNote = error; }
+    expect(shortNote?.status === 400, 'A waiver without a real note must be refused');
+    let waived = ClaimCheckService.waive(failed, lava.id, 'Checked Pliny and the Pompeii article: pyroclastic flows, no lava; narration to be fixed');
+    expect(waived.status === 'failed' && /\(1 waived\)/.test(waived.message), 'One waiver must not clear the other flags');
+    for (const item of waived.unsupported) waived = ClaimCheckService.waive(waived, item.id, 'Verified by hand against the cited source');
+    expect(waived.status === 'passed' && /waived by a reviewer/.test(waived.message), 'Waiving every flag must pass the check');
+    const rerun = await checker(JSON.stringify(grounding)).check({ scenes: narration, sources: vesuvius, previous: waived });
+    expect(rerun.status === 'passed' && rerun.waivers.length === waived.waivers.length, 'Waivers must carry over for unchanged sentences');
+    const edited = await checker(JSON.stringify(grounding)).check({ scenes: [{ label: 'Eruption', scriptText: narration[0].scriptText.replace('lava', 'pumice') }], sources: vesuvius, previous: waived });
+    expect(edited.status === 'failed', 'Changed narration must be checked again, not inherit a waiver');
+
+    // Fail closed.
     expect((await checker('down').check({ script, sources: [] })).status === 'error', 'An unreachable Ollama must fail closed');
     expect((await checker('not json').check({ script, sources: [] })).status === 'error', 'An unparseable reply must fail closed');
+    expect((await checker('{"unsupported": []}').check({ script, sources: [] })).status === 'error', 'A reply without the sentence list must fail closed');
 
     // Approval and quality checks are blocked until the claim check passes.
     const operator = new OperatorService({ getRow: async () => ({ count: 1 }) });
