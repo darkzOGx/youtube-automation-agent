@@ -107,14 +107,21 @@ class ScriptWriterAgent {
       return null;
     }
 
-    const prompt = `You are writing a YouTube script plan.
+    const prompt = `You are writing the narration of an animated YouTube video that tells a true story.
+Write it like a storyteller, not a lecturer, so an ordinary person can follow and picture every line:
+- Open with one vivid moment (a place, a time, a person), never with "welcome", "hey everyone" or "in this video".
+- Tell events in order. Short sentences, one idea each, plain everyday words. Make numbers concrete.
+- Every sentence should describe something we can see happen: people, places, actions, objects.
+- Sections are the story's stages (for example days or turning points), not "introduction" or "conclusion".
+- End with "closing": one or two sentences on what it changed or what we can still see today. No subscribe or like requests in the story.
 Return only valid JSON with this exact shape:
 {
   "title": "compelling title under 100 characters",
-  "hook": "opening hook in one sentence",
+  "hook": "the opening moment in one or two sentences",
   "sections": [
-    { "title": "section title", "content": ["spoken script bullet"], "duration": 60, "sourceUrls": ["exact supplied source URL backing this section"] }
+    { "title": "short stage name", "content": ["spoken sentence", "spoken sentence"], "duration": 60, "sourceUrls": ["exact supplied source URL backing this section"] }
   ],
+  "closing": "what it changed or what we can still see today",
   "cta": "clear call to action",
   "claims": [
     { "text": "specific factual claim a reviewer must verify", "riskLevel": "standard|high", "sourceUrls": ["exact supplied source URL"] }
@@ -160,12 +167,13 @@ Avoid fabricated statistics, unsupported claims, and fake urgency. List every ex
       return {
         title: String(parsed.title).slice(0, 100),
         hook: this.normalizeAIHook(parsed.hook),
-        introduction: await this.generateIntroduction(strategy),
+        // No template introduction or recap: they are generic filler ("welcome back", "key points").
+        introduction: null,
         mainContent: {
           sections,
           totalDuration: this.calculateSectionsDuration(sections)
         },
-        conclusion: await this.generateConclusion(strategy),
+        conclusion: { recap: [], finalThought: String(parsed.closing || '').trim(), duration: '0:15' },
         callToAction: this.normalizeAICTA(parsed.cta, strategy),
         duration: this.estimateDuration({ sections }),
         tone: template.tone,
@@ -700,12 +708,14 @@ Avoid fabricated statistics, unsupported claims, and fake urgency. List every ex
     fullScript += `[${script.hook.duration}] HOOK\n`;
     fullScript += `${script.hook.text}\n\n`;
     
-    // Introduction
-    fullScript += `[${script.introduction.duration}] INTRODUCTION\n`;
-    fullScript += `${script.introduction.greeting}\n`;
-    fullScript += `${script.introduction.topicIntro}\n`;
-    fullScript += `${script.introduction.valueProposition}\n`;
-    fullScript += `${script.introduction.credibility}\n\n`;
+    // Introduction (template scripts only; AI scripts open straight from the hook)
+    if (script.introduction) {
+      fullScript += `[${script.introduction.duration}] INTRODUCTION\n`;
+      fullScript += `${script.introduction.greeting}\n`;
+      fullScript += `${script.introduction.topicIntro}\n`;
+      fullScript += `${script.introduction.valueProposition}\n`;
+      fullScript += `${script.introduction.credibility}\n\n`;
+    }
     
     // Main Content
     fullScript += 'MAIN CONTENT\n';

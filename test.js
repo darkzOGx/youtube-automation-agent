@@ -1075,7 +1075,7 @@ class SystemTest {
       await fs.mkdir(path.join(engine, 'scripts'), { recursive: true });
       await fs.mkdir(path.join(engine, 'src', 'episode'), { recursive: true });
       await fs.writeFile(path.join(engine, 'src', 'episode', 'schema.mjs'), [
-        'const TYPES = ["map", "timeline", "photo", "chart", "character", "title"];',
+        'const TYPES = ["map", "timeline", "photo", "chart", "character", "title", "street", "panorama", "oldmap", "interior", "stat", "calendar", "portrait", "thennow"];',
         'const sceneOk = (s) => TYPES.includes(s.type) && !(s.type === "chart" && !((s.props.items || []).length >= 2));',
         'export const sceneSchema = { safeParse(s) { return sceneOk(s) ? { success: true, data: s } : { success: false, error: { issues: [{ path: ["props"], message: "Invalid scene" }] } }; } };',
         'export const episodeJsonSchema = { type: "object", required: ["metadata", "chapters"] };',
@@ -1119,7 +1119,8 @@ class SystemTest {
       const episode = await provider.buildEpisode(script);
       expect(prompts.length === 1 && jsonOption === true, 'Repairable answers must not cost a second model call (JSON mode)');
       expect(episode.metadata.title === 'Pompeii' && episode.metadata.category === 'disaster', 'An invalid category must be inferred from the title and hook');
-      expect(episode.chapters[0].scenes[0].type === 'title' && episode.chapters[0].scenes[0].narration === hook, 'An invalid scene must become a title card that keeps the script narration');
+      expect(episode.chapters[0].scenes[0].type === 'panorama' && episode.chapters[0].scenes[0].narration === hook, 'An invalid scene must become an animated set piece that keeps the script narration');
+      expect(prompts[0].includes('- street: {"fire"') && prompts[0].includes('- calendar:'), 'The prompt must offer the animated set pieces');
       expect(prompts[0].includes(`[1] (Hook) ${hook}`) && prompts[0].includes('https://en.wikipedia.org/wiki/Pompeii'), 'The prompt must list numbered blocks and source URLs');
       expect(!prompts[0].includes('JSON Schema:'), 'The prompt must use the compact scene spec, not the full JSON Schema');
 
@@ -1133,7 +1134,7 @@ class SystemTest {
 
       // A skipped block or a chart the engine rejects is replaced, and keeps its narration.
       const threeBlocks = { ...script, mainContent: { sections: [
-        { title: 'The eruption', content: ['Ash fell on Pompeii.'] },
+        { title: 'The eruption', content: ['Ash and pumice fell on the town of Pompeii for many long hours, covering all of its streets, roofs and gardens.'] },
         { title: 'Numbers', content: ['The ash was about six metres deep.'] }
       ] } };
       prompts.length = 0;
@@ -1143,10 +1144,12 @@ class SystemTest {
       ] });
       replies.push(partial, partial);
       const patched = await provider.buildEpisode(threeBlocks);
-      const [skipped, chart] = [patched.chapters[1].scenes[0], patched.chapters[2].scenes[0]];
+      // The hook opens the first story chapter, so blocks 1-2 are "The eruption" and block 3 is "Numbers".
+      const [skipped, chart] = [patched.chapters[0].scenes[1], patched.chapters[1].scenes[0]];
+      expect(patched.chapters.map(c => c.title).join('|') === 'The eruption|Numbers', 'The hook must join the first story chapter');
       expect(prompts.length === 2 && /also return blocks 2/.test(prompts[1]) && prompts[0].includes('Return exactly 3 entries'), 'A reply covering too few blocks must be asked for once more');
-      expect(skipped.type === 'title' && skipped.narration === 'Ash fell on Pompeii.', 'A block still skipped must become a title card with its narration');
-      expect(chart.type === 'title' && chart.narration === 'The ash was about six metres deep.', 'A scene the engine schema rejects must be replaced');
+      expect(skipped.type === 'street' && skipped.props.fire > 0 && skipped.narration === 'Ash and pumice fell on the town of Pompeii for many long hours, covering all of its streets, roofs and gardens.', 'A block still skipped must become a fitting animated set piece with its narration');
+      expect(chart.type === 'panorama' && chart.narration === 'The ash was about six metres deep.', 'A scene the engine schema rejects must be replaced by an animated set piece');
 
       // Long sections are split, but a chapter never exceeds the engine's 12 scenes.
       const long = narrationBlocks({ title: 'x', mainContent: { sections: [{ title: 'Long', content: [Array.from({ length: 200 }, (_, i) => `Sentence ${i} has a few words.`).join(' ')] }] } });
@@ -1174,6 +1177,13 @@ class SystemTest {
       expect(prompts.length === 1 && photoScene.props.commonsFile === 'File:Forum.jpg', 'An invented photo must be swapped for a research photo');
       expect(photoScene.sources[0] === 'https://en.wikipedia.org/wiki/Mount_Vesuvius' && !photoScene.sources.includes('https://made.up/x'), 'An invented source must be dropped and the best-matching research source used');
       expect(prompts[0].includes('- File:Forum.jpg (CC0)') && prompts[0].includes('[https://en.wikipedia.org/wiki/Pompeii]'), 'The prompt must list the research photos and sources');
+
+      // Photos are evidence, not the main visual: never two in a row.
+      const twoPhotos = { ...researched, mainContent: { sections: [{ title: 'Ruins', content: ['The forum still stands today.'] }] } };
+      replies.push(JSON.stringify({ category: 'archaeology', blocks: [1, 2].map(id => ({ id, type: 'photo', sources: ['https://en.wikipedia.org/wiki/Pompeii'], props: { commonsFile: 'File:Forum.jpg', caption: 'Forum' } })) }));
+      const photoEpisode = await provider.buildEpisode(twoPhotos);
+      const photoTypes = photoEpisode.chapters.flatMap(c => c.scenes.map(s => s.type));
+      expect(photoTypes[0] === 'photo' && photoTypes[1] !== 'photo', 'Two photos in a row must not happen');
 
       // Full render through the mock CLI: manifest paths come back absolute.
       const outputDir = path.join(root, 'videos');

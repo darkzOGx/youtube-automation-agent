@@ -18,24 +18,52 @@ const DEFAULT_TIMEOUT_MS = 4 * 60 * 60 * 1000; // a CPU-only ARM server can take
 const DEFAULT_EPISODE_TIMEOUT_MS = 30 * 60 * 1000; // one Ollama call on CPU; longer than OLLAMA_TIMEOUT_MS's default
 const REPO_ROOT = path.resolve(__dirname, '..');
 const CATEGORIES = ['disaster', 'political', 'science', 'archaeology'];
-const BLOCK_WORDS = 55;
+// One beat = about one spoken sentence (3-4 s), so the picture changes as often as in popular
+// animated history videos (a new picture every ~2 s, measured on a 1.2M-view example).
+const BLOCK_WORDS = 22;
 const MAX_CHAPTERS = 12;
 const MAX_SCENES_PER_CHAPTER = 12;
 
-const SCENE_SPEC = `Scene types and their "props":
-- map: {"focus": ["Country name in English"], "label": "short caption", "markers": [{"name": "Place", "lon": 0.0, "lat": 0.0}]}  for places
-- photo: {"commonsFile": "<copy one listed photo exactly>", "caption": "short caption"}  for people, places, objects
-- chart: {"kind": "bars" or "compare", "title": "...", "unit": "", "items": [{"label": "...", "value": 1}]}  only numbers said in that block
-- timeline: {"title": "...", "milestones": [{"when": "1666", "year": 1666, "title": "...", "fact": ""}]}  3-8 dates said in that block, in order
-- character: {"characters": [{"role": "historian|scientist|ruler|villager|elder|child", "name": "...", "action": "talk|wave|point|nod|walk|gasp|cheer|idle", "mood": "neutral|happy|sad|scared|proud|surprised|determined"}], "speaker": 0}  1-2 people, nothing violent
-- title: {"text": "short headline"}  for greetings, transitions and calls to action`;
+const SCENE_SPEC = `Scene types (animated, hand-drawn) and their "props". Pick the one that ACTS OUT the sentence:
+- street: {"fire": 0.0-1.0, "people": "none|calm|running|watching", "time": "day|night", "label": "place name"}  people and houses in a town street
+- panorama: {"fire": 0.0-1.0, "landmark": "building name", "time": "day|night"}  the whole city from afar
+- oldmap: {"focus": ["Country name in English"], "places": [{"name": "Place", "lon": 0.0, "lat": 0.0}], "label": "...", "spread": false}  where it happened
+- interior: {"room": "bakery|palace|study|home", "characters": [{"role": "historian|scientist|ruler|villager|elder|child", "name": "...", "action": "talk|wave|point|nod|walk|gasp|cheer|idle", "mood": "neutral|happy|sad|scared|proud|surprised|determined"}], "fire": 0.0}  inside a room
+- stat: {"value": 13200, "unit": "houses", "label": "short phrase"}  one number said in the sentence
+- calendar: {"day": 2, "month": "September", "year": 1666, "label": "short"}  when the story moves to a new date
+- portrait: {"role": "historian|scientist|ruler|villager|elder|child", "name": "real person", "title": "who they were", "action": "point|nod|wave|idle"}  a named real person
+- thennow: {"then": "1666", "now": "TODAY", "label": "short"}  what we can still see today
+- photo: {"commonsFile": "<copy one listed photo exactly>", "caption": "short caption"}  real evidence, at most once every 5 sentences
+Never violent or graphic. Fire level: 0 none, 0.3 small, 0.6 big, 0.9 the whole place burning.`;
 
 function enginePathFromEnv() {
   return path.resolve(REPO_ROOT, process.env.HISTORY_ENGINE_PATH || path.join('..', 'history-video-engine'));
 }
 
 const words = text => String(text || '').split(/\s+/).filter(Boolean).length;
-const FACTUAL_TYPES = new Set(['map', 'timeline', 'photo', 'chart']);
+// Every scene type except title and character states facts, so it needs a source (engine rule).
+const FACTUAL_TYPES = new Set(['map', 'timeline', 'photo', 'chart', 'street', 'panorama', 'oldmap', 'interior', 'stat', 'calendar', 'portrait', 'thennow']);
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+// An animated set piece that fits a sentence, used when the model's choice is missing or invalid:
+// a number becomes a stat card, a date a calendar page, fire words a burning street or city.
+function fallbackSet(text, index) {
+  const lower = String(text).toLowerCase();
+  const month = MONTHS.find(name => lower.includes(name.toLowerCase()));
+  const day = lower.match(/\b([0-3]?\d)(?:st|nd|rd|th)?\s+(?:of\s+)?(?:january|february|march|april|may|june|july|august|september|october|november|december)/);
+  const year = lower.match(/\b(1\d{3}|20\d{2})\b/);
+  if (month && day && year) return { type: 'calendar', props: { day: Number(day[1]), month, year: Number(year[1]) } };
+  const number = String(text).replace(/(\d),(\d{3})/g, '$1$2').match(/\b(\d{2,7})\b\s+([a-z]+)/i);
+  // A year ("1666", "79 AD") is a date, not a statistic.
+  if (number && !/^(1\d{3}|20\d{2})$/.test(number[1]) && !/^(ad|bc|ce|bce)$/i.test(number[2])) {
+    return { type: 'stat', props: { value: Number(number[1]), unit: number[2].slice(0, 20), label: String(text).trim().replace(/[.!?]+$/, '').slice(0, 50) || number[2] } };
+  }
+  const fire = /\b(fire|flame|burn|blaze|smoke|ash)/.test(lower) ? 0.6 : 0;
+  const people = /\b(flee|run|escape|crowd|people)/.test(lower) ? 'running' : 'calm';
+  return index % 2
+    ? { type: 'panorama', props: { fire, time: fire > 0.4 ? 'night' : 'day' } }
+    : { type: 'street', props: { fire, people, time: fire > 0.4 ? 'night' : 'day' } };
+}
 const contentWords = text => new Set(String(text || '').toLowerCase().match(/[a-z0-9]{4,}/g) || []);
 
 // The research sources whose fetched text shares the most words with a block's narration.
@@ -65,14 +93,27 @@ function inferCategory(script = {}) {
 // sources, so it never retypes or rewrites the narration (retyping a whole script took a 7B model on
 // 4 ARM cores longer than 10 minutes).
 function narrationBlocks(script = {}) {
-  const blocks = [];
-  for (const scene of scriptScenes(script).slice(0, MAX_CHAPTERS)) {
-    const chapter = String(scene.label || 'Scene').trim().slice(0, 60) || 'Scene';
+  const scenes = scriptScenes(script).filter(scene => !['Call to action', 'Introduction'].includes(scene.label));
+  const firstStory = scenes.find(scene => !['Hook', 'Conclusion'].includes(scene.label));
+  // Sentences grouped into consecutive chapters first, so a chapter that also holds the hook is
+  // still capped as a whole.
+  const chapters = [];
+  for (const scene of scenes) {
+    // The hook belongs to the first story chapter; the conclusion is the story's ending.
+    const label = scene.label === 'Hook' && firstStory ? firstStory.label : scene.label === 'Conclusion' ? 'Today' : scene.label;
+    const chapter = String(label || 'Scene').trim().slice(0, 60) || 'Scene';
     const text = String(scene.scriptText || '').trim();
     if (!text) continue;
+    const last = chapters[chapters.length - 1];
+    if (last && last.chapter === chapter) last.texts.push(text);
+    else chapters.push({ chapter, texts: [text] });
+  }
+  const blocks = [];
+  for (const { chapter, texts } of chapters.slice(0, MAX_CHAPTERS)) {
+    const text = texts.join(' ');
     const sentences = text.match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g) || [text];
-    // Long sections get longer blocks; then the shortest neighbours merge until the chapter fits
-    // the engine's 12 scenes.
+    // About one sentence per beat; long chapters get longer beats, then the shortest neighbours
+    // merge until the chapter fits the engine's 12 scenes.
     const budget = Math.max(BLOCK_WORDS, Math.ceil(words(text) / MAX_SCENES_PER_CHAPTER));
     const chunks = [];
     let current = '';
@@ -235,6 +276,7 @@ class HistoryRemotionProvider extends VideoProvider {
     const repairs = [];
     let photoTurn = 0;
     let lastPhoto = null;
+    let photosUsed = 0;
     const nextPhoto = () => {
       if (!allowedPhotos.length) return null;
       let photo = allowedPhotos[photoTurn++ % allowedPhotos.length];
@@ -259,9 +301,14 @@ class HistoryRemotionProvider extends VideoProvider {
         const sources = given.filter(url => research.sourceUrls.has(url));
         if (sources.length < given.length) note(`dropped sources not from the research step: ${given.filter(url => !sources.includes(url)).join(', ')}`);
         scene = { type: String(answer.type), narration: block.text, sources, props: answer.props && typeof answer.props === 'object' ? { ...answer.props } : {} };
-        if (scene.type === 'photo' && !allowedPhotos.includes(scene.props.commonsFile)) {
+        // Photos are evidence, not the main visual: never two in a row, at most one in five beats.
+        if (scene.type === 'photo' && (lastPhoto || photosUsed >= Math.max(1, Math.ceil(blocks.length / 5)))) {
+          note('too many photos; animated instead');
+          scene = null;
+        }
+        if (scene?.type === 'photo' && !allowedPhotos.includes(scene.props.commonsFile)) {
           const photo = nextPhoto();
-          note(`photo "${scene.props.commonsFile}" is not a research photo; ${photo ? `used ${photo}` : 'none available'}`);
+          note(`photo "${scene.props.commonsFile}" is not a research photo; ${photo ? `used ${photo}` : 'animated instead'}`);
           if (photo) scene.props.commonsFile = photo; else scene = null;
         }
         if (scene && FACTUAL_TYPES.has(scene.type) && !scene.sources.length) {
@@ -276,15 +323,15 @@ class HistoryRemotionProvider extends VideoProvider {
         note('no scene chosen');
       }
       if (!scene) {
-        const photo = nextPhoto();
-        const caption = photo ? photo.replace(/^File:/, '').replace(/\.[a-z0-9]+$/i, '').slice(0, 60) : '';
-        scene = photo
-          ? { type: 'photo', narration: block.text, sources: bestSources(block.text, research), props: { commonsFile: photo, caption } }
-          : { type: 'title', narration: block.text, sources: [], props: { text: block.chapter } };
+        // An animated set piece that fits the sentence, never a static card.
+        const set = fallbackSet(block.text, block.id);
+        scene = { ...set, narration: block.text, sources: bestSources(block.text, research) };
+        if (!fits(scene)) scene = { type: 'street', narration: block.text, sources: scene.sources, props: { fire: 0, people: 'calm', time: 'day' } };
         if (!fits(scene)) scene = { type: 'title', narration: block.text, sources: [], props: { text: block.chapter } };
       }
       if (answer?.date) scene.date = String(answer.date).slice(0, 24);
       lastPhoto = scene.type === 'photo' ? scene.props.commonsFile : null;
+      if (lastPhoto) photosUsed++;
       chapter.scenes.push(scene);
       origin[origin.length - 1].push(block.id);
     }
@@ -422,4 +469,4 @@ class HistoryRemotionProvider extends VideoProvider {
   }
 }
 
-module.exports = { HistoryRemotionProvider, enginePathFromEnv, narrationBlocks, collectSourceUrls, researchFor, episodeIssues, bestSources, inferCategory };
+module.exports = { HistoryRemotionProvider, enginePathFromEnv, narrationBlocks, collectSourceUrls, researchFor, episodeIssues, bestSources, inferCategory, fallbackSet };
