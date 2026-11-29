@@ -68,7 +68,7 @@ Long videos use hybrid assembly: generated clips for the hook and key sections, 
 4. The startup capability check and **Production readiness** report it ready when the engine files are present, its schema loads and Ollama lists the model. Nothing is rendered by the check.
 
 How a video is made:
-1. The approved script goes to Ollama with Ollama's JSON format option. The reply is validated with the engine's own zod schema. If it fails, the agent retries once with a stricter prompt listing the validation errors.
+1. The agent splits the approved script into numbered narration blocks (a few sentences each, one chapter per script section). Ollama, with its JSON format option, only chooses each block's scene type, props, sources and date; the narration is copied from the script, so the model never retypes or changes it. The assembled episode is validated with the engine's own zod schema, and every source URL and Commons photo must come from the research step. If anything fails, the agent retries once with a stricter prompt that names the failing blocks. A block the model skips becomes a plain title card.
 2. The episode is written to `data/videos/history-remotion/<productionId>/episode.json`, and the engine CLI runs as a child process: `node scripts/render.mjs --episode <file> --out <dir>` (no shell, so it runs the same on Windows and Linux).
 3. The agent reads `manifest.json` from the output folder and uses its video, thumbnail, subtitles and Shorts.
 4. If any step fails, the agent logs why and falls back to the local slideshow. A slideshow without narration is never marked ready.
@@ -78,6 +78,7 @@ How a video is made:
 | `VIDEO_PROVIDER` | `slideshow` | Set to `history-remotion` to select it |
 | `HISTORY_ENGINE_PATH` | `../history-video-engine` | Engine folder, relative to this repo or absolute |
 | `HISTORY_RENDER_TIMEOUT_MS` | `14400000` (4 hours) | Maximum time for one render. A CPU-only ARM server is much slower than a laptop. |
+| `HISTORY_EPISODE_TIMEOUT_MS` | `1800000` (30 minutes) | Maximum time for the Ollama call that builds `episode.json`. Separate from `OLLAMA_TIMEOUT_MS`, which stays at 10 minutes for other text steps. |
 
 **Engine contract.** The agent expects these files in the engine:
 

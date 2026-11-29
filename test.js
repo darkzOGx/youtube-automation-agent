@@ -1040,7 +1040,7 @@ class SystemTest {
   async testHistoryRemotionProvider() {
     const fs = require('fs').promises;
     const os = require('os');
-    const { HistoryRemotionProvider } = require('./utils/history-remotion-provider');
+    const { HistoryRemotionProvider, narrationBlocks } = require('./utils/history-remotion-provider');
     const { VideoProviderRegistry } = require('./utils/video-providers');
     const { AIVideoGenerator } = require('./utils/ai-video-generator');
     const { ProductionManagementAgent } = require('./agents/production-management-agent');
@@ -1075,11 +1075,13 @@ class SystemTest {
       await fs.mkdir(path.join(engine, 'scripts'), { recursive: true });
       await fs.mkdir(path.join(engine, 'src', 'episode'), { recursive: true });
       await fs.writeFile(path.join(engine, 'src', 'episode', 'schema.mjs'), [
-        'export const episodeJsonSchema = { type: "object", required: ["title", "chapters"] };',
+        'const TYPES = ["map", "timeline", "photo", "chart", "character", "title"];',
+        'export const episodeJsonSchema = { type: "object", required: ["metadata", "chapters"] };',
         'export const episodeSchema = { safeParse(v) {',
-        '  return v && typeof v.title === "string" && Array.isArray(v.chapters)',
-        '    ? { success: true, data: v }',
-        '    : { success: false, error: { issues: [{ path: ["chapters"], message: "Required" }] } };',
+        '  const issues = [];',
+        '  if (!["disaster", "political", "science", "archaeology"].includes(v?.metadata?.category)) issues.push({ path: ["metadata", "category"], message: "Invalid option" });',
+        '  (v?.chapters || []).forEach((c, i) => c.scenes.forEach((s, j) => { if (!TYPES.includes(s.type)) issues.push({ path: ["chapters", i, "scenes", j, "type"], message: "Invalid type" }); }));',
+        '  return issues.length ? { success: false, error: { issues } } : { success: true, data: v };',
         '} };'
       ].join('\n'));
       await fs.writeFile(path.join(engine, 'scripts', 'render.mjs'), [
@@ -1105,22 +1107,46 @@ class SystemTest {
       const provider = new HistoryRemotionProvider({}, { enginePath: engine, textService, timeoutMs: 1500 });
       expect(provider.isAvailable(), 'The mock engine must be available');
       expect((await provider.checkReadiness()).ok, 'checkReadiness must pass with engine, schema and Ollama present');
-      const script = { title: 'Pompeii', hook: { text: 'Vesuvius erupted in 79 AD. https://en.wikipedia.org/wiki/Pompeii' } };
+      const hook = 'Vesuvius erupted in 79 AD.';
+      const script = { title: 'Pompeii', hook: { text: hook }, claims: [{ text: hook, sourceUrls: ['https://en.wikipedia.org/wiki/Pompeii'] }] };
+      const VALID = JSON.stringify({ category: 'disaster', blocks: [{ id: 1, type: 'title', sources: [], props: { text: 'Vesuvius' } }] });
 
-      // Invalid first answer: one stricter retry that lists the zod issues, then success.
-      replies.push(JSON.stringify({ title: 'Pompeii' }), JSON.stringify({ title: 'Pompeii', chapters: [] }));
+      // The model only chooses visuals for numbered blocks; the narration is copied from the script.
+      replies.push(JSON.stringify({ category: 'sports', blocks: [{ id: 1, type: 'magic', sources: [], props: {} }] }), VALID);
       const episode = await provider.buildEpisode(script);
-      expect(episode.chapters && prompts.length === 2 && jsonOption === true, 'buildEpisode must use JSON mode and retry once');
-      expect(/chapters: Required/.test(prompts[1]) && /https:\/\/en\.wikipedia\.org\/wiki\/Pompeii/.test(prompts[0]), 'The retry must list issues and the prompt must carry source URLs');
+      expect(prompts.length === 2 && jsonOption === true, 'buildEpisode must use JSON mode and retry once');
+      expect(episode.metadata.title === 'Pompeii' && episode.chapters[0].scenes[0].narration === hook, 'The narration must be the script text, not model output');
+      expect(prompts[0].includes(`[1] (Hook) ${hook}`) && prompts[0].includes('https://en.wikipedia.org/wiki/Pompeii'), 'The prompt must list numbered blocks and source URLs');
+      expect(!prompts[0].includes('JSON Schema:'), 'The prompt must use the compact scene spec, not the full JSON Schema');
+      expect(/metadata\.category: Invalid option/.test(prompts[1]) && /block 1\.type: Invalid type/.test(prompts[1]), 'The retry must name the block, not the chapter/scene path');
       replies.push('{}', '{}');
       await rejects(provider.buildEpisode(script), /after a stricter retry/, 'Two invalid answers must fail');
+
+      // A skipped block is asked for once, then becomes a plain title card carrying its narration.
+      const twoBlocks = { ...script, mainContent: { sections: [{ title: 'The eruption', content: ['Ash fell on Pompeii.'] }] } };
+      prompts.length = 0;
+      replies.push(VALID, VALID);
+      const patched = await provider.buildEpisode(twoBlocks);
+      const filler = patched.chapters[1].scenes[0];
+      expect(/blocks 2: no scene was chosen/.test(prompts[1]) && filler.type === 'title' && filler.narration === 'Ash fell on Pompeii.', 'A skipped block must be retried once, then filled with a title card');
+
+      // Long sections are split, but a chapter never exceeds the engine's 12 scenes.
+      const long = narrationBlocks({ title: 'x', mainContent: { sections: [{ title: 'Long', content: [Array.from({ length: 200 }, (_, i) => `Sentence ${i} has a few words.`).join(' ')] }] } });
+      const longChapter = long.filter(block => block.chapter === 'Long');
+      expect(longChapter.length > 1 && longChapter.length <= 12 && longChapter.every(block => block.text.length <= 900), 'Long narration must split into at most 12 blocks per chapter');
+
+      // The episode step gets its own, longer Ollama timeout.
+      const savedTimeout = process.env.HISTORY_EPISODE_TIMEOUT_MS;
+      process.env.HISTORY_EPISODE_TIMEOUT_MS = '1234567';
+      expect(new HistoryRemotionProvider({}, { enginePath: engine }).ollama().client.timeout === 1234567, 'HISTORY_EPISODE_TIMEOUT_MS must set the episode step timeout');
+      if (savedTimeout === undefined) delete process.env.HISTORY_EPISODE_TIMEOUT_MS; else process.env.HISTORY_EPISODE_TIMEOUT_MS = savedTimeout;
 
       // Sources and photos are limited to what the research step found; invented ones trigger the retry.
       const researched = { ...script, metadata: { strategy: {
         researchSources: [{ url: 'https://en.wikipedia.org/wiki/Pompeii', title: 'Pompeii', excerpt: 'Pompeii was buried in 79 AD.' }],
         researchImages: [{ title: 'File:Forum.jpg', license: 'CC0' }]
       } } };
-      const episodeWith = (commonsFile, url) => JSON.stringify({ title: 'Pompeii', chapters: [{ title: 'A', scenes: [{ type: 'photo', narration: 'x', sources: [url], props: { commonsFile } }] }] });
+      const episodeWith = (commonsFile, url) => JSON.stringify({ category: 'disaster', blocks: [{ id: 1, type: 'photo', sources: [url], props: { commonsFile, caption: 'Forum' } }] });
       prompts.length = 0;
       replies.push(episodeWith('File:Made up.jpg', 'https://made.up/x'), episodeWith('File:Forum.jpg', 'https://en.wikipedia.org/wiki/Pompeii'));
       const grounded = await provider.buildEpisode(researched);
@@ -1130,21 +1156,21 @@ class SystemTest {
 
       // Full render through the mock CLI: manifest paths come back absolute.
       const outputDir = path.join(root, 'videos');
-      replies.push(JSON.stringify({ title: 'Pompeii', chapters: [] }));
+      replies.push(VALID);
       delete process.env.MOCK_ENGINE_MODE;
       const result = await provider.render({ script, productionId: 'prod_1', outputDir });
       expect(result.video === path.join(outputDir, 'history-remotion', 'prod_1', 'render', 'video.mp4'), 'render must return the manifest video path');
       expect(result.thumbnail && result.subtitles && result.shorts.length === 1, 'render must return thumbnail, subtitles and Shorts');
-      expect(JSON.parse(await fs.readFile(result.episodePath, 'utf8')).title === 'Pompeii', 'episode.json must be written');
+      expect(JSON.parse(await fs.readFile(result.episodePath, 'utf8')).metadata.title === 'Pompeii', 'episode.json must be written');
 
       process.env.MOCK_ENGINE_MODE = 'fail';
-      replies.push(JSON.stringify({ title: 'Pompeii', chapters: [] }));
+      replies.push(VALID);
       await rejects(provider.render({ script, productionId: 'prod_2', outputDir }), /exited with code 3: render exploded/, 'A failed CLI must report its exit code and stderr');
       process.env.MOCK_ENGINE_MODE = 'escape';
-      replies.push(JSON.stringify({ title: 'Pompeii', chapters: [] }));
+      replies.push(VALID);
       await rejects(provider.render({ script, productionId: 'prod_3', outputDir }), /outside/, 'manifest.json paths outside the output folder must be rejected');
       process.env.MOCK_ENGINE_MODE = 'hang';
-      replies.push(JSON.stringify({ title: 'Pompeii', chapters: [] }));
+      replies.push(VALID);
       await rejects(provider.render({ script, productionId: 'prod_4', outputDir }), /timed out after 1500 ms/, 'A hung render must stop at HISTORY_RENDER_TIMEOUT_MS');
       delete process.env.MOCK_ENGINE_MODE;
 
