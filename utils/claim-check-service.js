@@ -50,7 +50,8 @@ function hasWord(text, word) {
 }
 
 function sentencesOf(text) {
-  return String(text || '').split(/(?<=[.!?])\s+(?=["'(“]?[A-Z0-9])/).map(item => item.trim()).filter(Boolean);
+  // "St. Paul's" is one sentence: no split after common abbreviations.
+  return String(text || '').split(/(?<!\b(?:St|Mr|Mrs|Ms|Dr|Sr|Jr|Mt|Ft|Gen|Col|Capt|Rev|No|vs)\.)(?<=[.!?])\s+(?=["'(“]?[A-Z0-9])/).map(item => item.trim()).filter(Boolean);
 }
 
 function claimId(scene, sentence) {

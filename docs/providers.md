@@ -22,7 +22,7 @@ Anthropic Claude is available through OpenRouter (`anthropic/claude-fable-5.2`, 
 
 ### Ollama (local, no API key)
 
-1. Run Ollama and pull a model: `ollama pull qwen2.5:7b`. Docker works too: `docker run -d -p 127.0.0.1:11434:11434 -v ollama:/root/.ollama ollama/ollama`.
+1. Run Ollama with an 8k context and pull a model: `ollama pull qwen2.5:7b`. The script writer receives article passages and needs `OLLAMA_CONTEXT_LENGTH=8192` set for the Ollama server (Windows: a user environment variable, then restart Ollama; Linux service: `Environment=` in its unit). Docker works too: `docker run -d -p 127.0.0.1:11434:11434 -v ollama:/root/.ollama -e OLLAMA_CONTEXT_LENGTH=8192 ollama/ollama`.
 2. Pick **Ollama** in `npm run walkthrough` (or `npm run setup`), or set `OLLAMA_MODEL=qwen2.5:7b` in `.env`. `OLLAMA_BASE_URL` defaults to `http://127.0.0.1:11434/v1`.
 3. Check it: the startup capability check and the dashboard's **Production readiness** count Ollama as configured when `GET /api/tags` answers and lists your model.
 

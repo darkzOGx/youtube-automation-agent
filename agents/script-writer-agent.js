@@ -146,8 +146,9 @@ Editorial rules (mandatory):
 ${editorialRulesText()}
 
 Research sources (the only facts you may state):
-${sourcesForPrompt(strategy.researchSources || [])}
+${sourcesForPrompt((strategy.researchSources || []).map(source => source?.passages ? { ...source, excerpt: `${source.excerpt}\n${source.passages}` } : source))}
 
+Tell the story with the facts in these passages, in plain words close to theirs. Add no detail they do not state: no weather, time of day, numbers, motives or feelings from memory.
 Avoid fabricated statistics, unsupported claims, and fake urgency. List every externally verifiable factual claim in claims, each with the exact source URL(s) above that state it. If no supplied source supports a claim, remove it from the script instead of listing it. Use only exact URLs from Research sources.`;
 
     try {

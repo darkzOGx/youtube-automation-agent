@@ -1195,6 +1195,10 @@ class SystemTest {
       const runs = variedTypes.map(s => s.type).filter((type, i, all) => i >= 2 && type === all[i - 1] && type === all[i - 2]);
       expect(variedTypes.length >= 4 && runs.length === 0, `No scene type may appear 3 times in a row: ${variedTypes.map(s => s.type).join(', ')}`);
       expect(variedTypes.some(s => s.type === 'interior' && s.props.characters[0].name === 'Thomas Bloodworth'), 'A too-long character name must be shortened, not drop the scene');
+      replies.push(JSON.stringify({ category: 'disaster', blocks: [1, 2, 3, 4, 5, 6, 7].map(id => ({ id, type: 'portrait', sources: ['https://en.wikipedia.org/wiki/Pompeii'],
+        props: id % 2 ? { role: 'ruler', name: 'Thomas Bloodworth', title: 'Lord Mayor of London' } : { role: 'ruler', name: 'Charles II', title: 'King of England' } })) }));
+      const portraits = (await provider.buildEpisode(samey)).chapters.flatMap(c => c.scenes).filter(s => s.type === 'portrait');
+      expect(portraits[0]?.props.role === 'elder' && portraits[1]?.props.role === 'ruler', `${JSON.stringify(portraits.map(p => p.props))} A mayor must not wear the ruler crown; a king keeps it`);
 
       // Full render through the mock CLI: manifest paths come back absolute.
       const outputDir = path.join(root, 'videos');
@@ -1890,6 +1894,11 @@ class SystemTest {
     expect(!onTopic('The Great Fire of London in 1666', 'The Second Great Fire of London in December 1940 was caused by an air raid. It was worse than the Great Fire of London in 1666.')
       && onTopic('The Great Fire of London in 1666', 'This is a list of buildings that survived the Great Fire of London in 1666.')
       && onTopic('Pompeii', 'Anything.'), 'A later hit about another year must be dropped when the topic names a year');
+    expect(research.sources[0].passages === 'Full article: Eruption of Mount Vesuvius in 79 AD' && !research.sources[1].passages, 'Only the main article carries story passages for the script prompt');
+    const { storyPassages } = require('./utils/research-service');
+    const article = 'Lead one. Lead two.\n\n== Sunday ==\nThe fire started at St. Paul\'s gate. More detail.\n\n== Monday ==\nIt spread west. Detail.\n\n== References ==\nSmith 1999.';
+    expect(storyPassages(article) === "Lead one.\n## Sunday\nThe fire started at St. Paul's gate.\n## Monday\nIt spread west.", 'Story passages keep headings and first sentences and stop at References');
+    expect(storyPassages(Array.from({ length: 40 }, (_, i) => `Paragraph ${i} says something long enough to count.`).join('\n'), 600).split('\n').length < 40, 'Passages over budget must keep every k-th paragraph');
     expect(research.images.map(item => item.title).join() === 'File:Free.jpg,File:Old.jpg', 'Commons must drop NC, ND, unknown and non-raster files');
     expect(research.images[0].attribution === '"Free" by Jane Doe, CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0), via Wikimedia Commons: https://commons.wikimedia.org/wiki/File:Free.jpg', 'CC BY-SA attribution must name author, licence and page');
     expect(/public domain/.test(research.images[1].attribution), 'Public domain files must say so');
@@ -1924,6 +1933,9 @@ class SystemTest {
     const script = await writer.generateScriptWithAI({ topic: 'Pompeii', contentType: 'Explainer', keywords: [], researchSources: research.sources }, writer.templates.explainer);
     expect(/no graphic depictions of death or injury/i.test(prompt) && /Label theories and debated interpretations/.test(prompt), 'The script prompt must carry the editorial rules');
     expect(prompt.includes(`[${research.sources[0].url}]`) && prompt.includes('Vesuvius erupted in 79 AD.'), 'The script prompt must carry source URLs and excerpts');
+    expect(prompt.includes('Full article: Eruption of Mount Vesuvius in 79 AD') && /Add no detail they do not state/.test(prompt), 'The script prompt must carry the main article passages and forbid details from memory');
+    const { sentencesOf } = require('./utils/claim-check-service');
+    expect(sentencesOf("St. Paul's Cathedral was destroyed. Dr. Smith wrote it.").length === 2, '"St." and "Dr." must not end a sentence');
     expect(script.claims.length === 1 && script.claims[0].text === 'Vesuvius erupted in 79 AD.', 'Claims without a supplied source must be dropped');
     expect(JSON.stringify(script.mainContent.sections[0].sourceUrls) === JSON.stringify([research.sources[0].url]), 'Section sources must be limited to research URLs');
 

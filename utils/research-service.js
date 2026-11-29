@@ -13,6 +13,26 @@ const BLOCKED_LICENSE = /\b(nc|nd)\b|non-?commercial|no-?deriv/i;
 // Prompts get only the lead (a 7B model has a 4k-token context); the claim check searches the whole article.
 const MAX_ARTICLE_CHARS = 60000;
 
+// The story an article tells, in its own words and order, for the script prompt: section headings and the
+// first sentence of each paragraph, every k-th paragraph when it would not fit. A 7B script writer that
+// only saw the lead wrote the rest from memory, which no claim check can verify.
+const END_SECTIONS = /^==+\s*(See also|References|Notes|Citations|Sources|Further reading|External links|Bibliography)\s*==+$/i;
+function storyPassages(text, budget = 9000) {
+  const { sentencesOf } = require('./claim-check-service');
+  const lines = [];
+  for (const raw of String(text || '').split(/\n+/)) {
+    const line = raw.trim();
+    if (END_SECTIONS.test(line)) break;
+    if (/^==/.test(line)) lines.push({ heading: true, text: `## ${line.replace(/=/g, '').trim()}` });
+    else if (line) lines.push({ heading: false, text: sentencesOf(line)[0] });
+  }
+  const size = lines.reduce((sum, item) => sum + item.text.length + 1, 0);
+  const step = Math.max(1, Math.ceil(size / budget));
+  let paragraph = 0;
+  const kept = lines.filter(item => item.heading || paragraph++ % step === 0).map(item => item.text);
+  return kept.join('\n').slice(0, budget);
+}
+
 // A search for "Great Fire of London in 1666" also returns "Second Great Fire of London" (1940). When the
 // topic names a year, every hit after the first must name that year in its first sentence.
 function onTopic(topic, extract) {
@@ -84,6 +104,8 @@ class ResearchService {
         excerpt: String(page.extract).slice(0, 2000)
       }));
     for (const source of sources) source.text = await this.articleText(source.title).catch(() => '') || source.excerpt;
+    // The main article's story for the script writer; the others keep their lead (8k-token context).
+    if (sources[0] && sources[0].text !== sources[0].excerpt) sources[0].passages = storyPassages(sources[0].text);
     return sources;
   }
 
@@ -152,4 +174,4 @@ function imageCredits(images = []) {
   return lines.length ? `IMAGE CREDITS:\n${lines.join('\n')}` : '';
 }
 
-module.exports = { ResearchService, commercialLicense, attributionFor, imageCredits, stripHtml, onTopic };
+module.exports = { ResearchService, commercialLicense, attributionFor, imageCredits, stripHtml, onTopic, storyPassages };

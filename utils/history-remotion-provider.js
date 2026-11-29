@@ -34,6 +34,7 @@ const SCENE_SPEC = `Scene types (animated, hand-drawn) and their "props". Pick t
 - portrait: {"role": "historian|scientist|ruler|villager|elder|child", "name": "real person", "title": "who they were", "action": "point|nod|wave|idle"}  a named real person
 - thennow: {"then": "1666", "now": "TODAY", "label": "short"}  what we can still see today
 - photo: {"commonsFile": "<copy one listed photo exactly>", "caption": "short caption"}  real evidence, at most once every 5 sentences
+Role "ruler" is drawn with a crown: only for kings, queens and emperors. Mayors, ministers and other officials are "elder".
 Never violent or graphic. Fire level: 0 none, 0.3 small, 0.6 big, 0.9 the whole place burning.`;
 
 function enginePathFromEnv() {
@@ -76,6 +77,8 @@ function fitText(scene) {
   const props = scene.props;
   if (Array.isArray(props.characters)) props.characters = props.characters.map(item => ({ ...item, name: shortName(item?.name, 20) }));
   if (scene.type === 'portrait') {
+    // The ruler skin wears a crown; the model drew the Lord Mayor of London with one.
+    if (props.role === 'ruler' && /\b(mayor|minister|governor|official|alderman|judge|general|chancellor|secretary)\b/i.test(`${props.title || ''} ${props.name || ''}`)) props.role = 'elder';
     props.name = shortName(props.name, 30);
     if (props.title) props.title = String(props.title).slice(0, 50);
   }
