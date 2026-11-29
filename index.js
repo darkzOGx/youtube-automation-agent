@@ -27,6 +27,8 @@ const { AudienceEngagementService } = require('./utils/audience-engagement-servi
 const { GrowthExperimentService } = require('./utils/growth-experiment-service');
 const { AITextService } = require('./utils/ai-text-service');
 const { DiscoverabilityService } = require('./utils/discoverability-service');
+const { ResearchService } = require('./utils/research-service');
+const { ClaimCheckService } = require('./utils/claim-check-service');
 const { version } = require('./package.json');
 const chalk = require('chalk');
 
@@ -55,6 +57,8 @@ class YouTubeAutomationAgent {
     this.engagement = null;
     this.experiments = null;
     this.discoverability = null;
+    this.research = null;
+    this.claimCheck = null;
     this.setupRequired = false;
   }
 
@@ -927,6 +931,36 @@ class YouTubeAutomationAgent {
       return res.json({ success: true, result: run });
     });
 
+    this.app.post('/api/content/:productionId/claim-check', protect, async (req, res) => {
+      try {
+        const bundle = await this.db.getProductionBundle(req.params.productionId);
+        if (!bundle) return res.status(404).json({ error: 'Content not found' });
+        if (bundle.review_status === 'approved' || bundle.schedule) {
+          return res.status(409).json({ error: 'The claim check is locked after content is approved or scheduled' });
+        }
+        if (!this.claimCheck) this.claimCheck = new ClaimCheckService(this.credentials?.credentials || {});
+        // Re-check the narration the reviewer edited in the scene editor, against the research sources.
+        const claimCheck = await this.claimCheck.check({
+          script: bundle.script,
+          scenes: bundle.scenes,
+          sources: bundle.strategy?.researchSources || []
+        });
+        await this.db.saveProductionSnapshot({ ...bundle, script: { ...bundle.script, claimCheck } });
+        const updated = await this.db.getProductionBundle(bundle.id);
+        const quality = await this.operator.runQualityChecks({ ...updated, scheduledPublishTime: updated.scheduled_publish_time }, await this.db.getChannelProfile() || {});
+        await this.db.saveContentReview(bundle.id, {
+          status: quality.passed ? 'needs_review' : 'needs_attention',
+          editorData: updated.editorData,
+          qualityChecks: quality.checks,
+          reviewNotes: quality.passed ? null : `Blocking checks failed: ${quality.blockingFailures.join(', ')}`,
+          reviewedAt: null
+        });
+        return res.json({ success: true, claimCheck });
+      } catch (error) {
+        return res.status(error.status || 500).json({ success: false, error: error.message });
+      }
+    });
+
     this.app.put('/api/content/:productionId/provenance', protect, async (req, res) => {
       try {
         const bundle = await this.db.getProductionBundle(req.params.productionId);
@@ -1496,6 +1530,13 @@ class YouTubeAutomationAgent {
       generated.researchSources = Array.isArray(strategyContext.researchSources)
         ? strategyContext.researchSources
         : [];
+      // Facts come from Wikipedia and images from Commons; every claim must map to one of these URLs.
+      if (!this.research) this.research = new ResearchService();
+      const research = await this.research.gather(generated.topic);
+      const knownUrls = new Set(generated.researchSources.map(source => source?.url));
+      generated.researchSources = [...generated.researchSources, ...research.sources.filter(source => !knownUrls.has(source.url))];
+      generated.researchImages = research.images;
+      generated.researchErrors = research.errors;
       return generated;
     });
     this.logger.info(`Strategy generated: ${strategy.topic}`);
@@ -1505,7 +1546,12 @@ class YouTubeAutomationAgent {
       jobId,
       'script',
       25,
-      () => this.agents.scriptWriter.generateScript(strategy)
+      async () => {
+        const generated = await this.agents.scriptWriter.generateScript(strategy);
+        if (!this.claimCheck) this.claimCheck = new ClaimCheckService(this.credentials?.credentials || {});
+        generated.claimCheck = await this.claimCheck.check({ script: generated, sources: strategy.researchSources });
+        return generated;
+      }
     );
     this.logger.info(`Script generated: ${script.title}`);
 
@@ -1771,6 +1817,13 @@ class YouTubeAutomationAgent {
     if (titleVariant && input.title === undefined) editorData.title = titleVariant.title;
     if (!editorData.factChecked || !editorData.rightsConfirmed) {
       const error = new Error('Confirm the factual review and media rights checks before approval');
+      error.status = 409;
+      throw error;
+    }
+    // Content made before the claim check existed has none and keeps the earlier review rules.
+    const claimCheck = bundle.script?.claimCheck;
+    if (claimCheck && claimCheck.status !== 'passed') {
+      const error = new Error(`Approval is blocked by the claim check (${claimCheck.message}). Fix the narration, then re-run the claim check.`);
       error.status = 409;
       throw error;
     }

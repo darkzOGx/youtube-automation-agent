@@ -101,6 +101,12 @@ class OperatorService {
           ? 'No externally verifiable factual claims were declared'
           : `${unresolved} factual claim${unresolved === 1 ? '' : 's'} still require evidence review`));
 
+    const claimCheck = production.script?.claimCheck;
+    if (claimCheck) {
+      checks.push(this.check('claim_check', claimCheck.status === 'passed',
+        claimCheck.status === 'passed' ? 'Claim check: every factual claim maps to a research source' : `Claim check: ${claimCheck.message}`));
+    }
+
     const discoverability = production.discoverability;
     if (discoverability) {
       const actionable = (discoverability.findings || []).filter(finding =>

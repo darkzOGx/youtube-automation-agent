@@ -36,6 +36,7 @@ class SystemTest {
       { name: 'Narration Reliability and Recovery', test: () => this.testNarrationReliability() },
       { name: 'Shorts Repurposing Studio', test: () => this.testShortsRepurposingStudio() },
       { name: 'Research and Provenance Desk', test: () => this.testProvenanceDesk() },
+      { name: 'Sourced Research and Claim Check', test: () => this.testSourcedResearch() },
       { name: 'DarkzSEO Discoverability Preflight', test: () => this.testDiscoverabilityPreflight() },
       { name: 'Open Issue Regressions', test: () => this.testOpenIssueRegressions() },
       { name: 'Reported Issue Fixes (#63, #65, #66)', test: () => this.testReportedIssueFixes() },
@@ -1614,6 +1615,110 @@ class SystemTest {
     this.logger.info('Shorts Repurposing Studio test completed successfully');
   }
 
+  async testSourcedResearch() {
+    const { ResearchService, imageCredits } = require('./utils/research-service');
+    const { ClaimCheckService } = require('./utils/claim-check-service');
+    const { ScriptWriterAgent } = require('./agents/script-writer-agent');
+    const { SEOOptimizerAgent } = require('./agents/seo-optimizer-agent');
+    const { OperatorService } = require('./utils/operator-service');
+    const { YouTubeAutomationAgent } = require('./index');
+    const expect = (condition, message) => { if (!condition) throw new Error(message); };
+
+    // Research: Wikipedia sources keep URL and excerpt; Commons keeps only commercial-reuse licences.
+    const meta = (license, shortName, artist = 'Jane Doe') => ({
+      License: { value: license }, LicenseShortName: { value: shortName }, Artist: { value: `<a href="x">${artist}</a>` },
+      LicenseUrl: { value: license.startsWith('cc-by') ? 'https://creativecommons.org/licenses/by-sa/4.0' : undefined }
+    });
+    const image = (title, extmetadata, mime = 'image/jpeg') => ({ title, imageinfo: [{ mime, descriptionurl: `https://commons.wikimedia.org/wiki/${title}`, url: 'https://upload.wikimedia.org/x.jpg', extmetadata }] });
+    const requests = [];
+    const http = {
+      get: async (url, options) => {
+        requests.push({ url, options });
+        if (url.includes('en.wikipedia.org')) {
+          return { data: { query: { pages: [
+            { index: 2, title: 'Pompeii', fullurl: 'https://en.wikipedia.org/wiki/Pompeii', extract: 'Pompeii was buried in 79 AD.' },
+            { index: 1, title: 'Eruption of Mount Vesuvius in 79 AD', fullurl: 'https://en.wikipedia.org/wiki/Eruption_of_Mount_Vesuvius_in_79_AD', extract: 'Vesuvius erupted in 79 AD.' },
+            { index: 3, title: 'No extract', fullurl: 'https://en.wikipedia.org/wiki/Empty' }
+          ] } } };
+        }
+        return { data: { query: { pages: [
+          image('File:Free.jpg', meta('cc-by-sa-4.0', 'CC BY-SA 4.0')),
+          image('File:Old.jpg', meta('pd', 'Public domain')),
+          image('File:NonCommercial.jpg', meta('cc-by-nc-sa-4.0', 'CC BY-NC-SA 4.0')),
+          image('File:NoDerivs.jpg', meta('cc-by-nd-4.0', 'CC BY-ND 4.0')),
+          image('File:Unknown.jpg', meta('', 'All rights reserved')),
+          image('File:Diagram.svg', meta('cc0', 'CC0'), 'image/svg+xml')
+        ] } } };
+      }
+    };
+    const research = await new ResearchService({ http }).gather('Pompeii 79 AD');
+    expect(research.sources.length === 2 && research.sources[0].url.endsWith('79_AD') && research.sources[0].excerpt === 'Vesuvius erupted in 79 AD.', 'Wikipedia sources must keep search order, URL and excerpt');
+    expect(research.images.map(item => item.title).join() === 'File:Free.jpg,File:Old.jpg', 'Commons must drop NC, ND, unknown and non-raster files');
+    expect(research.images[0].attribution === '"Free" by Jane Doe, CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0), via Wikimedia Commons: https://commons.wikimedia.org/wiki/File:Free.jpg', 'CC BY-SA attribution must name author, licence and page');
+    expect(/public domain/.test(research.images[1].attribution), 'Public domain files must say so');
+    expect(requests.every(request => /YouTubeAutomationAgent\//.test(request.options.headers['User-Agent'])), 'Wikimedia requests must send the generic User-Agent');
+    const offline = await new ResearchService({ http: { get: async () => { throw new Error('ENOTFOUND'); } } }).gather('Pompeii');
+    expect(offline.sources.length === 0 && offline.errors.length === 2, 'Network failures must not stop generation and must be recorded');
+    expect(imageCredits(research.images).startsWith('IMAGE CREDITS:\n• "Free" by Jane Doe'), 'imageCredits must list every attribution');
+
+    // Description: credits are appended once and never truncated.
+    const seo = new SEOOptimizerAgent({ saveSEOData: async () => {} }, {});
+    seo.generateSEOWithAI = async () => ({ title: 'Pompeii', description: 'x'.repeat(6000), tags: ['a', 'b', 'c'] });
+    const seoData = await seo.optimize({ title: 'Pompeii', mainContent: { sections: [] } }, { topic: 'Pompeii', keywords: ['pompeii'], contentType: 'Explainer', researchImages: research.images });
+    expect(seoData.description.length <= 5000 && seoData.description.endsWith(research.images[1].attribution), 'The description must end with the full image credits within 5000 characters');
+
+    // Script prompt: editorial rules and sourced excerpts; unsourced claims and foreign URLs are dropped.
+    const writer = new ScriptWriterAgent({ saveScript: async () => {} }, {});
+    let prompt = '';
+    writer.aiTextService = {
+      providerName: 'stub', isAvailable: () => true,
+      generateText: async text => {
+        prompt = prompt || text;
+        return JSON.stringify({
+          title: 'Pompeii', hook: 'In 79 AD Vesuvius erupted.', cta: 'Subscribe',
+          sections: [{ title: 'The eruption', content: ['Vesuvius erupted in 79 AD.'], sourceUrls: [research.sources[0].url, 'https://made-up.example/x'] }],
+          claims: [
+            { text: 'Vesuvius erupted in 79 AD.', sourceUrls: [research.sources[0].url] },
+            { text: 'The ash cloud was 1000 km tall.', sourceUrls: [] }
+          ]
+        });
+      }
+    };
+    const script = await writer.generateScriptWithAI({ topic: 'Pompeii', contentType: 'Explainer', keywords: [], researchSources: research.sources }, writer.templates.explainer);
+    expect(/no graphic depictions of death or injury/i.test(prompt) && /Label theories and debated interpretations/.test(prompt), 'The script prompt must carry the editorial rules');
+    expect(prompt.includes(`[${research.sources[0].url}]`) && prompt.includes('Vesuvius erupted in 79 AD.'), 'The script prompt must carry source URLs and excerpts');
+    expect(script.claims.length === 1 && script.claims[0].text === 'Vesuvius erupted in 79 AD.', 'Claims without a supplied source must be dropped');
+    expect(JSON.stringify(script.mainContent.sections[0].sourceUrls) === JSON.stringify([research.sources[0].url]), 'Section sources must be limited to research URLs');
+
+    // Claim check: failed, passed, and fail-closed when Ollama is down or replies badly.
+    const checker = reply => new ClaimCheckService({}, { textService: {
+      model: 'qwen2.5:7b',
+      checkOllama: async () => ({ ok: reply !== 'down', message: 'Ollama server did not respond' }),
+      generateText: async (text, options) => { checker.lastPrompt = text; checker.lastJson = options.json; return reply; }
+    } });
+    const failed = await checker(JSON.stringify({ unsupported: [{ scene: 'The eruption', claim: 'The ash cloud was 1000 km tall.', reason: 'No source' }] })).check({ script, sources: research.sources });
+    expect(failed.status === 'failed' && failed.unsupported[0].scene === 'The eruption' && checker.lastJson === true, 'Unsupported claims must fail the check (JSON mode)');
+    expect(checker.lastPrompt.includes('[The eruption] Vesuvius erupted in 79 AD.') && checker.lastPrompt.includes(research.sources[0].url), 'The check must see scene narration and sources');
+    const passed = await checker('{"unsupported": []}').check({ scenes: [{ label: 'Edited', scriptText: 'Vesuvius erupted in 79 AD.' }], sources: research.sources });
+    expect(passed.status === 'passed' && checker.lastPrompt.includes('[Edited]'), 'A re-run must check the edited scene narration');
+    expect((await checker('down').check({ script, sources: [] })).status === 'error', 'An unreachable Ollama must fail closed');
+    expect((await checker('not json').check({ script, sources: [] })).status === 'error', 'An unparseable reply must fail closed');
+
+    // Approval and quality checks are blocked until the claim check passes.
+    const operator = new OperatorService({ getRow: async () => ({ count: 1 }) });
+    const quality = await operator.runQualityChecks({ script: { claimCheck: failed }, assets: {} });
+    expect(quality.checks.some(check => check.id === 'claim_check' && !check.passed && check.blocking), 'A failed claim check must be a blocking quality failure');
+    const agent = new YouTubeAutomationAgent();
+    agent.db = { getProductionBundle: async () => ({ id: 'p1', script: { claimCheck: failed }, editorData: {}, seo: {}, strategy: {}, assets: {} }) };
+    let blocked = null;
+    try {
+      await agent.approveContent('p1', { factChecked: true, rightsConfirmed: true });
+    } catch (error) {
+      blocked = error;
+    }
+    expect(blocked?.status === 409 && /claim check/.test(blocked.message), 'Approval must be blocked while the claim check has unsupported claims');
+  }
+
   async testProvenanceDesk() {
     const fs = require('fs').promises;
     const os = require('os');
@@ -2249,6 +2354,8 @@ class SystemTest {
       notify: async () => {}
     };
     pipeline.preparePackagingExperiment = async () => null;
+    pipeline.research = { gather: async () => ({ sources: [], images: [], errors: [] }) };
+    pipeline.claimCheck = { check: async () => ({ status: 'passed', unsupported: [], message: 'ok' }) };
     pipeline.agents = {
       strategy: { generateContentStrategy: async () => ({ topic: 'Null context', angle: 'Original angle' }) },
       scriptWriter: { generateScript: async strategy => ({ title: strategy.topic, fullScript: 'Complete script.' }) },

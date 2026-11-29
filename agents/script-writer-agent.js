@@ -1,5 +1,6 @@
 const { Logger } = require('../utils/logger');
 const { AITextService } = require('../utils/ai-text-service');
+const { editorialRulesText, sourcesForPrompt } = require('../utils/editorial-rules');
 
 class ScriptWriterAgent {
   constructor(db, credentials) {
@@ -112,7 +113,7 @@ Return only valid JSON with this exact shape:
   "title": "compelling title under 100 characters",
   "hook": "opening hook in one sentence",
   "sections": [
-    { "title": "section title", "content": ["spoken script bullet"], "duration": 60 }
+    { "title": "section title", "content": ["spoken script bullet"], "duration": 60, "sourceUrls": ["exact supplied source URL backing this section"] }
   ],
   "cta": "clear call to action",
   "claims": [
@@ -134,8 +135,13 @@ Editorial rationale: ${strategy.planRationale || 'fit the selected topic and aud
 Channel constraints: ${strategy.channelConstraints || 'none beyond the factual-safety rules below'}
 Preferred call to action: ${strategy.callToAction || 'invite the viewer to subscribe'}
 Keywords: ${(strategy.keywords || []).join(', ')}
-Research sources: ${JSON.stringify(strategy.researchSources || [])}
-Avoid fabricated statistics, unsupported claims, and fake urgency. List every externally verifiable factual claim in claims. Use only exact URLs from Research sources; use an empty sourceUrls array when the supplied sources do not support a claim.`;
+Editorial rules (mandatory):
+${editorialRulesText()}
+
+Research sources (the only facts you may state):
+${sourcesForPrompt(strategy.researchSources || [])}
+
+Avoid fabricated statistics, unsupported claims, and fake urgency. List every externally verifiable factual claim in claims, each with the exact source URL(s) above that state it. If no supplied source supports a claim, remove it from the script instead of listing it. Use only exact URLs from Research sources.`;
 
     try {
       const response = await this.aiTextService.generateText(prompt, {
@@ -144,7 +150,7 @@ Avoid fabricated statistics, unsupported claims, and fake urgency. List every ex
         json: true
       });
       const parsed = this.parseAIJsonResponse(response);
-      const sections = this.normalizeAISections(parsed.sections, strategy);
+      const sections = this.normalizeAISections(parsed.sections, strategy, strategy.researchSources || []);
 
       if (!parsed.title || !parsed.hook || sections.length === 0) {
         throw new Error('AI script response missing required fields');
@@ -165,7 +171,9 @@ Avoid fabricated statistics, unsupported claims, and fake urgency. List every ex
         tone: template.tone,
         pacing: template.pacing,
         keywords: strategy.keywords || [],
-        claims: this.normalizeAIClaims(parsed.claims, strategy.researchSources || []),
+        // Claims left without a supplied source are dropped here; the claim check then flags any
+        // that are still in the narration, which blocks approval.
+        claims: this.normalizeAIClaims(parsed.claims, strategy.researchSources || []).filter(claim => claim.sourceUrls.length),
         metadata: {
           strategy,
           generatedAt: new Date().toISOString(),
@@ -206,10 +214,11 @@ Avoid fabricated statistics, unsupported claims, and fake urgency. List every ex
     };
   }
 
-  normalizeAISections(sections, strategy) {
+  normalizeAISections(sections, strategy, sources = []) {
     if (!Array.isArray(sections)) {
       return [];
     }
+    const allowedUrls = new Set(sources.map(source => source?.url).filter(Boolean));
 
     return sections
       .slice(0, 8)
@@ -226,7 +235,8 @@ Avoid fabricated statistics, unsupported claims, and fake urgency. List every ex
           type: 'ai_generated',
           title: String(section.title || `${strategy.topic} Part ${index + 1}`).trim(),
           content,
-          duration: parseInt(section.duration, 10) || 60
+          duration: parseInt(section.duration, 10) || 60,
+          sourceUrls: [...new Set((Array.isArray(section.sourceUrls) ? section.sourceUrls : []).map(String).filter(url => allowedUrls.has(url)))]
         };
       })
       .filter(section => section.title && section.content.length > 0);

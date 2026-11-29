@@ -932,6 +932,48 @@ function renderDiscoverabilityPanel(item) {
   </section>`;
 }
 
+// Links a reviewer checks one scene against: its script section's sources, the sources of declared
+// claims quoted in its narration, and evidence the reviewer linked to the scene.
+function sceneSourceLinks(item, scene) {
+  const sources = item.provenance?.sources || [];
+  const titleByUrl = new Map([...(item.strategy?.researchSources || []), ...sources].map(source => [source.url, source.title || source.url]));
+  const urls = new Set();
+  const section = (item.script?.mainContent?.sections || []).find(candidate => candidate.title === scene.label);
+  for (const url of section?.sourceUrls || []) urls.add(url);
+  const narration = String(scene.scriptText || '').toLowerCase();
+  for (const claim of item.script?.claims || []) {
+    if (claim.text && narration.includes(String(claim.text).toLowerCase().slice(0, 60))) (claim.sourceUrls || []).forEach(url => urls.add(url));
+  }
+  const linked = new Set(scene.provenanceSourceIds || []);
+  for (const source of sources) if (linked.has(source.id)) urls.add(source.url);
+  return [...urls].filter(url => /^https?:\/\//i.test(url)).map(url => ({ url, title: titleByUrl.get(url) || url }));
+}
+
+function renderSceneSources(item, scene) {
+  const links = sceneSourceLinks(item, scene);
+  const unsupported = (item.script?.claimCheck?.unsupported || []).filter(entry => entry.scene === scene.label);
+  return `<aside class="scene-source-links" aria-label="Sources for this narration">
+    <span>Sources for this narration</span>
+    ${links.length
+      ? `<ul>${links.map(link => `<li><a href="${escapeHTML(link.url)}" target="_blank" rel="noopener noreferrer">${escapeHTML(link.title)}</a></li>`).join('')}</ul>`
+      : '<p class="danger-text">No source linked. Verify each claim or remove it.</p>'}
+    ${unsupported.map(entry => `<p class="unsupported-claim"><strong>No matching source:</strong> ${escapeHTML(entry.claim)}${entry.reason ? ` <em>${escapeHTML(entry.reason)}</em>` : ''}</p>`).join('')}
+  </aside>`;
+}
+
+function renderClaimCheck(item, canReview = true) {
+  const check = item.script?.claimCheck;
+  if (!check) return '';
+  const passed = check.status === 'passed';
+  return `<section class="claim-check-panel ${passed ? '' : 'attention'}">
+    <div class="panel-heading"><div><p class="eyebrow">CLAIM CHECK</p><h3>${passed ? 'Every claim has a source' : 'Approval is blocked'}</h3><p>${escapeHTML(String(check.message || '').replace(/\.?$/, '.'))} Fix the narration in the scenes below, save each scene, then re-run the check.</p></div>
+    <span class="status ${passed ? 'success' : 'warning'}">${escapeHTML(check.status)}</span></div>
+    ${(check.unsupported || []).length ? `<ul class="claim-check-list">${check.unsupported.map(entry => `<li><strong>${escapeHTML(entry.scene || 'Scene')}:</strong> ${escapeHTML(entry.claim)}${entry.reason ? ` <em>${escapeHTML(entry.reason)}</em>` : ''}</li>`).join('')}</ul>` : ''}
+    <p class="meta-line">Checked ${escapeHTML(check.checkedAt || '')}${check.model ? ` · ${escapeHTML(check.model)}` : ''}</p>
+    ${canReview ? `<button type="button" class="button secondary small" data-claim-check="${escapeHTML(item.id)}">Re-run claim check</button>` : ''}
+  </section>`;
+}
+
 function renderSceneEditor(item, canReview = true) {
   const scenes = item.scenes || [];
   if (!scenes.length) return '';
@@ -971,7 +1013,10 @@ function renderSceneEditor(item, canReview = true) {
               <label><span>Duration</span><input data-scene-field="duration" type="number" min="2" max="600" step="0.5" value="${escapeHTML(scene.duration)}" ${disabled ? 'disabled' : ''}></label>
             </div>
           </div>
-          <label><span>Narration</span><textarea data-scene-field="scriptText" rows="4" maxlength="10000" ${disabled ? 'disabled' : ''}>${escapeHTML(scene.scriptText)}</textarea></label>
+          <div class="scene-evidence">
+            <label><span>Narration</span><textarea data-scene-field="scriptText" rows="4" maxlength="10000" ${disabled ? 'disabled' : ''}>${escapeHTML(scene.scriptText)}</textarea></label>
+            ${renderSceneSources(item, scene)}
+          </div>
           <label><span>Visual prompt</span><textarea data-scene-field="prompt" rows="3" maxlength="2000" ${disabled ? 'disabled' : ''}>${escapeHTML(scene.prompt)}</textarea></label>
           ${verifiedSources.length ? `<fieldset class="source-checklist scene-sources" ${disabled ? 'disabled' : ''}><legend>Verified evidence linked to this narration</legend>${verifiedSources.map(source => `<label><input type="checkbox" data-scene-source value="${escapeHTML(source.id)}" ${sourceIds.has(source.id) ? 'checked' : ''}> ${escapeHTML(source.title)}</label>`).join('')}</fieldset>` : ''}
           <div class="scene-options">
@@ -1067,6 +1112,7 @@ async function openContent(productionId) {
             </section>` : ''}
           </div>
         </div>
+        ${renderClaimCheck(item, canReview)}
         ${renderSceneEditor(item, canReview)}
         ${renderShortsStudio(item)}
         ${renderDiscoverabilityPanel(item)}
@@ -1535,6 +1581,20 @@ document.addEventListener('click', async event => {
       await refreshContentDialog(productionId, enabled ? 'Intentional silence recorded. Rebuild before approval.' : 'Narration is required again.');
     } catch (error) {
       showToast(error.message, 'error');
+    }
+    return;
+  }
+
+  const claimCheck = event.target.closest('[data-claim-check]');
+  if (claimCheck) {
+    const productionId = claimCheck.dataset.claimCheck;
+    claimCheck.disabled = true;
+    try {
+      const result = await api(`/api/content/${encodeURIComponent(productionId)}/claim-check`, { method: 'POST', body: '{}' });
+      await refreshContentDialog(productionId, result.claimCheck?.status === 'passed' ? 'Claim check passed.' : `Claim check: ${result.claimCheck?.message || 'claims still need sources'}`);
+    } catch (error) {
+      showToast(error.message, 'error');
+      claimCheck.disabled = false;
     }
     return;
   }

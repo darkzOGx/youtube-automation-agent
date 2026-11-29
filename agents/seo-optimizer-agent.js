@@ -1,5 +1,6 @@
 const { Logger } = require('../utils/logger');
 const { AITextService } = require('../utils/ai-text-service');
+const { imageCredits } = require('../utils/research-service');
 
 class SEOOptimizerAgent {
   constructor(db, credentials) {
@@ -47,7 +48,14 @@ class SEOOptimizerAgent {
         // Extract and optimize tags
         tags = await this.generateTags(script, strategy);
       }
-      
+
+      // CC BY / CC BY-SA require attribution; credit every Commons image the research step kept.
+      const credits = imageCredits(strategy.researchImages || []);
+      if (credits && !String(description).includes('IMAGE CREDITS:')) {
+        // Trim the body, never the credits, to stay within YouTube's 5000-character limit.
+        description = `${String(description).trimEnd().slice(0, Math.max(0, 5000 - credits.length - 2))}\n\n${credits}`;
+      }
+
       // Generate hashtags
       const hashtags = await this.generateHashtags(strategy);
       
