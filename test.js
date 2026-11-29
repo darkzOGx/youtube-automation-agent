@@ -1076,6 +1076,8 @@ class SystemTest {
       await fs.mkdir(path.join(engine, 'src', 'episode'), { recursive: true });
       await fs.writeFile(path.join(engine, 'src', 'episode', 'schema.mjs'), [
         'const TYPES = ["map", "timeline", "photo", "chart", "character", "title"];',
+        'const sceneOk = (s) => TYPES.includes(s.type) && !(s.type === "chart" && !((s.props.items || []).length >= 2));',
+        'export const sceneSchema = { safeParse(s) { return sceneOk(s) ? { success: true, data: s } : { success: false, error: { issues: [{ path: ["props"], message: "Invalid scene" }] } }; } };',
         'export const episodeJsonSchema = { type: "object", required: ["metadata", "chapters"] };',
         'export const episodeSchema = { safeParse(v) {',
         '  const issues = [];',
@@ -1112,23 +1114,37 @@ class SystemTest {
       const VALID = JSON.stringify({ category: 'disaster', blocks: [{ id: 1, type: 'title', sources: [], props: { text: 'Vesuvius' } }] });
 
       // The model only chooses visuals for numbered blocks; the narration is copied from the script.
-      replies.push(JSON.stringify({ category: 'sports', blocks: [{ id: 1, type: 'magic', sources: [], props: {} }] }), VALID);
+      // A bad category or scene type is repaired in code, without another multi-minute model call.
+      replies.push(JSON.stringify({ category: 'sports', blocks: [{ id: 1, type: 'magic', sources: [], props: {} }] }));
       const episode = await provider.buildEpisode(script);
-      expect(prompts.length === 2 && jsonOption === true, 'buildEpisode must use JSON mode and retry once');
-      expect(episode.metadata.title === 'Pompeii' && episode.chapters[0].scenes[0].narration === hook, 'The narration must be the script text, not model output');
+      expect(prompts.length === 1 && jsonOption === true, 'Repairable answers must not cost a second model call (JSON mode)');
+      expect(episode.metadata.title === 'Pompeii' && episode.metadata.category === 'disaster', 'An invalid category must be inferred from the title and hook');
+      expect(episode.chapters[0].scenes[0].type === 'title' && episode.chapters[0].scenes[0].narration === hook, 'An invalid scene must become a title card that keeps the script narration');
       expect(prompts[0].includes(`[1] (Hook) ${hook}`) && prompts[0].includes('https://en.wikipedia.org/wiki/Pompeii'), 'The prompt must list numbered blocks and source URLs');
       expect(!prompts[0].includes('JSON Schema:'), 'The prompt must use the compact scene spec, not the full JSON Schema');
-      expect(/metadata\.category: Invalid option/.test(prompts[1]) && /block 1\.type: Invalid type/.test(prompts[1]), 'The retry must name the block, not the chapter/scene path');
-      replies.push('{}', '{}');
-      await rejects(provider.buildEpisode(script), /after a stricter retry/, 'Two invalid answers must fail');
 
-      // A skipped block is asked for once, then becomes a plain title card carrying its narration.
-      const twoBlocks = { ...script, mainContent: { sections: [{ title: 'The eruption', content: ['Ash fell on Pompeii.'] }] } };
+      // Only unreadable JSON is sent back to the model, once.
       prompts.length = 0;
-      replies.push(VALID, VALID);
-      const patched = await provider.buildEpisode(twoBlocks);
-      const filler = patched.chapters[1].scenes[0];
-      expect(/blocks 2: no scene was chosen/.test(prompts[1]) && filler.type === 'title' && filler.narration === 'Ash fell on Pompeii.', 'A skipped block must be retried once, then filled with a title card');
+      replies.push('not json', VALID);
+      await provider.buildEpisode(script);
+      expect(prompts.length === 2 && /not valid JSON/.test(prompts[1]), 'Unreadable JSON must get one stricter retry');
+      replies.push('x', 'y');
+      await rejects(provider.buildEpisode(script), /after a stricter retry/, 'Two unreadable answers must fail');
+
+      // A skipped block or a chart the engine rejects is replaced, and keeps its narration.
+      const threeBlocks = { ...script, mainContent: { sections: [
+        { title: 'The eruption', content: ['Ash fell on Pompeii.'] },
+        { title: 'Numbers', content: ['The ash was about six metres deep.'] }
+      ] } };
+      prompts.length = 0;
+      replies.push(JSON.stringify({ category: 'disaster', blocks: [
+        { id: 1, type: 'title', sources: [], props: { text: 'Vesuvius' } },
+        { id: 3, type: 'chart', sources: ['https://en.wikipedia.org/wiki/Pompeii'], props: { kind: 'bars', title: 'Depth', items: [{ label: 'Ash', value: 6 }] } }
+      ] }));
+      const patched = await provider.buildEpisode(threeBlocks);
+      const [skipped, chart] = [patched.chapters[1].scenes[0], patched.chapters[2].scenes[0]];
+      expect(prompts.length === 1 && skipped.type === 'title' && skipped.narration === 'Ash fell on Pompeii.', 'A skipped block must become a title card with its narration');
+      expect(chart.type === 'title' && chart.narration === 'The ash was about six metres deep.', 'A scene the engine schema rejects must be replaced');
 
       // Long sections are split, but a chapter never exceeds the engine's 12 scenes.
       const long = narrationBlocks({ title: 'x', mainContent: { sections: [{ title: 'Long', content: [Array.from({ length: 200 }, (_, i) => `Sentence ${i} has a few words.`).join(' ')] }] } });
@@ -1141,18 +1157,21 @@ class SystemTest {
       expect(new HistoryRemotionProvider({}, { enginePath: engine }).ollama().client.timeout === 1234567, 'HISTORY_EPISODE_TIMEOUT_MS must set the episode step timeout');
       if (savedTimeout === undefined) delete process.env.HISTORY_EPISODE_TIMEOUT_MS; else process.env.HISTORY_EPISODE_TIMEOUT_MS = savedTimeout;
 
-      // Sources and photos are limited to what the research step found; invented ones trigger the retry.
+      // Sources and photos are limited to what the research step found; invented ones are replaced.
       const researched = { ...script, metadata: { strategy: {
-        researchSources: [{ url: 'https://en.wikipedia.org/wiki/Pompeii', title: 'Pompeii', excerpt: 'Pompeii was buried in 79 AD.' }],
+        researchSources: [
+          { url: 'https://en.wikipedia.org/wiki/Pompeii', title: 'Pompeii', excerpt: 'Pompeii was a Roman town.' },
+          { url: 'https://en.wikipedia.org/wiki/Mount_Vesuvius', title: 'Mount Vesuvius', excerpt: 'Vesuvius erupted in 79 AD.' }
+        ],
         researchImages: [{ title: 'File:Forum.jpg', license: 'CC0' }]
       } } };
-      const episodeWith = (commonsFile, url) => JSON.stringify({ category: 'disaster', blocks: [{ id: 1, type: 'photo', sources: [url], props: { commonsFile, caption: 'Forum' } }] });
       prompts.length = 0;
-      replies.push(episodeWith('File:Made up.jpg', 'https://made.up/x'), episodeWith('File:Forum.jpg', 'https://en.wikipedia.org/wiki/Pompeii'));
+      replies.push(JSON.stringify({ category: 'disaster', blocks: [{ id: 1, type: 'photo', sources: ['https://made.up/x'], props: { commonsFile: 'File:Made up.jpg', caption: 'Forum' } }] }));
       const grounded = await provider.buildEpisode(researched);
-      expect(grounded.chapters[0].scenes[0].props.commonsFile === 'File:Forum.jpg' && prompts.length === 2, 'An invented photo or source must trigger the stricter retry');
+      const photoScene = grounded.chapters[0].scenes[0];
+      expect(prompts.length === 1 && photoScene.props.commonsFile === 'File:Forum.jpg', 'An invented photo must be swapped for a research photo');
+      expect(photoScene.sources[0] === 'https://en.wikipedia.org/wiki/Mount_Vesuvius' && !photoScene.sources.includes('https://made.up/x'), 'An invented source must be dropped and the best-matching research source used');
       expect(prompts[0].includes('- File:Forum.jpg (CC0)') && prompts[0].includes('[https://en.wikipedia.org/wiki/Pompeii]'), 'The prompt must list the research photos and sources');
-      expect(/"File:Made up\.jpg" is not one of the listed photos/.test(prompts[1]) && /"https:\/\/made\.up\/x" is not one of the listed source URLs/.test(prompts[1]), 'The retry must name the invented photo and source');
 
       // Full render through the mock CLI: manifest paths come back absolute.
       const outputDir = path.join(root, 'videos');

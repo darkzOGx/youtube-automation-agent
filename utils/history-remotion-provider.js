@@ -35,6 +35,30 @@ function enginePathFromEnv() {
 }
 
 const words = text => String(text || '').split(/\s+/).filter(Boolean).length;
+const FACTUAL_TYPES = new Set(['map', 'timeline', 'photo', 'chart']);
+const contentWords = text => new Set(String(text || '').toLowerCase().match(/[a-z0-9]{4,}/g) || []);
+
+// The research sources whose fetched text shares the most words with a block's narration.
+function bestSources(text, research, limit = 2) {
+  const want = contentWords(text);
+  const scored = research.sources
+    .map(source => {
+      const have = contentWords(`${source.title || ''} ${source.excerpt || ''}`);
+      return { url: source.url, score: [...want].filter(word => have.has(word)).length };
+    })
+    .filter(item => item.score > 0)
+    .sort((a, b) => b.score - a.score);
+  return (scored.length ? scored.map(item => item.url) : [...research.sourceUrls]).slice(0, limit);
+}
+
+// Fallback when the model returns no valid category: keyword match on the title and hook.
+function inferCategory(script = {}) {
+  const text = `${script.title || ''} ${script.hook?.text || ''}`.toLowerCase();
+  if (/\b(fire|flood|earthquake|erupt|volcan|plague|famine|disaster|tsunami|storm|sink|shipwreck|collapse)/.test(text)) return 'disaster';
+  if (/\b(war|empire|king|queen|revolution|election|independence|treaty|government|parliament|president|minister|dynasty|partition)/.test(text)) return 'political';
+  if (/\b(scien|discover|invent|physics|chemistry|medicine|astronom|theory|experiment|vaccine)/.test(text)) return 'science';
+  return 'archaeology';
+}
 
 // The script's own narration, split into numbered blocks (a few sentences each), grouped into chapters
 // the same way the scene editor splits the script. The model only picks each block's visual and
@@ -172,7 +196,8 @@ class HistoryRemotionProvider extends VideoProvider {
     if (!schema || typeof schema.safeParse !== 'function') {
       throw new Error(`${ENGINE_SCHEMA} must export episodeSchema (a zod schema)`);
     }
-    return { schema, jsonSchema: module.episodeJsonSchema || module.default?.episodeJsonSchema || null };
+    const sceneSchema = module.sceneSchema || module.default?.sceneSchema || null;
+    return { schema, sceneSchema: typeof sceneSchema?.safeParse === 'function' ? sceneSchema : null, jsonSchema: module.episodeJsonSchema || module.default?.episodeJsonSchema || null };
   }
 
   episodePrompt(script, blocks, issues = null) {
@@ -197,38 +222,86 @@ class HistoryRemotionProvider extends VideoProvider {
     ].filter(Boolean).join('\n\n');
   }
 
-  // Builds episode.json from the fixed narration blocks and the model's per-block choices.
-  // Returns the episode plus where each scene came from, so validation errors can name the block.
-  assembleEpisode(script, blocks, reply) {
+  // Builds episode.json from the fixed narration blocks and the model's per-block choices, repairing
+  // what a 7B model gets wrong instead of asking it again (each call takes minutes on a CPU):
+  // sources outside the research step are dropped, a factual scene left without sources gets the
+  // research sources that best match its narration, an unknown photo is swapped for a research photo,
+  // and a scene that still fails the engine's scene schema becomes a photo or title card.
+  // Returns the episode, where each scene came from (to name blocks in errors) and every repair made.
+  assembleEpisode(script, blocks, reply, sceneSchema = null) {
+    const research = researchFor(script);
     const answers = new Map((Array.isArray(reply?.blocks) ? reply.blocks : []).map(item => [Number(item?.id), item]));
+    const allowedPhotos = research.images.map(image => image.title);
+    const repairs = [];
+    let photoTurn = 0;
+    let lastPhoto = null;
+    const nextPhoto = () => {
+      if (!allowedPhotos.length) return null;
+      let photo = allowedPhotos[photoTurn++ % allowedPhotos.length];
+      if (photo === lastPhoto && allowedPhotos.length > 1) photo = allowedPhotos[photoTurn++ % allowedPhotos.length];
+      return photo;
+    };
+    const fits = scene => !sceneSchema || sceneSchema.safeParse(scene).success;
     const chapters = [];
     const origin = [];
-    const missing = [];
     for (const block of blocks) {
       const answer = answers.get(block.id);
+      const note = message => repairs.push(`block ${block.id}: ${message}`);
       let chapter = chapters[chapters.length - 1];
       if (!chapter || chapter.title !== block.chapter) {
         chapter = { title: block.chapter, scenes: [] };
         chapters.push(chapter);
         origin.push([]);
       }
-      if (!answer?.type) missing.push(block.id);
-      const scene = answer?.type
-        ? { type: answer.type, narration: block.text, sources: Array.isArray(answer.sources) ? answer.sources : [], props: answer.props || {} }
-        : { type: 'title', narration: block.text, sources: [], props: { text: block.chapter } };
+      let scene = null;
+      if (answer?.type) {
+        const given = Array.isArray(answer.sources) ? answer.sources.map(String) : [];
+        const sources = given.filter(url => research.sourceUrls.has(url));
+        if (sources.length < given.length) note(`dropped sources not from the research step: ${given.filter(url => !sources.includes(url)).join(', ')}`);
+        scene = { type: String(answer.type), narration: block.text, sources, props: answer.props && typeof answer.props === 'object' ? { ...answer.props } : {} };
+        if (scene.type === 'photo' && !allowedPhotos.includes(scene.props.commonsFile)) {
+          const photo = nextPhoto();
+          note(`photo "${scene.props.commonsFile}" is not a research photo; ${photo ? `used ${photo}` : 'none available'}`);
+          if (photo) scene.props.commonsFile = photo; else scene = null;
+        }
+        if (scene && FACTUAL_TYPES.has(scene.type) && !scene.sources.length) {
+          scene.sources = bestSources(block.text, research);
+          note(`no source given; matched ${scene.sources.join(', ') || 'none'}`);
+        }
+        if (scene && !fits(scene)) {
+          note(`${scene.type} scene did not fit the engine schema; replaced`);
+          scene = null;
+        }
+      } else {
+        note('no scene chosen');
+      }
+      if (!scene) {
+        const photo = nextPhoto();
+        const caption = photo ? photo.replace(/^File:/, '').replace(/\.[a-z0-9]+$/i, '').slice(0, 60) : '';
+        scene = photo
+          ? { type: 'photo', narration: block.text, sources: bestSources(block.text, research), props: { commonsFile: photo, caption } }
+          : { type: 'title', narration: block.text, sources: [], props: { text: block.chapter } };
+        if (!fits(scene)) scene = { type: 'title', narration: block.text, sources: [], props: { text: block.chapter } };
+      }
       if (answer?.date) scene.date = String(answer.date).slice(0, 24);
+      lastPhoto = scene.type === 'photo' ? scene.props.commonsFile : null;
       chapter.scenes.push(scene);
       origin[origin.length - 1].push(block.id);
     }
+    let category = reply?.category;
+    if (!CATEGORIES.includes(category)) {
+      category = inferCategory(script);
+      repairs.push(`category "${reply?.category}" is not allowed; inferred ${category}`);
+    }
     const episode = {
-      metadata: { title: String(script.title || 'History').slice(0, 100), category: reply?.category, language: 'en', formats: ['16:9', '9:16'], shorts: 2 },
+      metadata: { title: String(script.title || 'History').slice(0, 100), category, language: 'en', formats: ['16:9', '9:16'], shorts: 2 },
       chapters
     };
-    return { episode, origin, missing };
+    return { episode, origin, repairs };
   }
 
   async buildEpisode(script) {
-    const { schema } = await this.loadSchema();
+    const { schema, sceneSchema } = await this.loadSchema();
     const blocks = narrationBlocks(script);
     if (!blocks.length) throw new Error('The script has no narration to build an episode from');
     const text = this.ollama();
@@ -249,14 +322,11 @@ class HistoryRemotionProvider extends VideoProvider {
         issues = `- the reply was not valid JSON (${error.message})`;
         continue;
       }
-      const { episode, origin, missing } = this.assembleEpisode(script, blocks, parsed);
+      const { episode, origin, repairs } = this.assembleEpisode(script, blocks, parsed, sceneSchema);
+      if (repairs.length) this.logger.warn(`episode.json repairs (attempt ${attempt}):\n- ${repairs.join('\n- ')}`);
       const result = schema.safeParse(episode);
-      const found = [
-        result.success ? episodeIssues(result.data, research) : formatIssues(result.error),
-        // A skipped block becomes a plain title card; ask once for a real scene, then accept it.
-        attempt === 1 && missing.length ? `- blocks ${missing.join(', ')}: no scene was chosen` : ''
-      ].filter(Boolean).join('\n');
-      issues = byBlock(found, origin);
+      // After repairs only a structural problem (wrong episode shape) is left to send back to the model.
+      issues = byBlock(result.success ? episodeIssues(result.data, research) : formatIssues(result.error), origin);
       if (!issues) return result.data;
       this.logger.warn(`episode.json failed validation (attempt ${attempt}):\n${issues}`);
     }
@@ -344,4 +414,4 @@ class HistoryRemotionProvider extends VideoProvider {
   }
 }
 
-module.exports = { HistoryRemotionProvider, enginePathFromEnv, narrationBlocks, collectSourceUrls, researchFor, episodeIssues };
+module.exports = { HistoryRemotionProvider, enginePathFromEnv, narrationBlocks, collectSourceUrls, researchFor, episodeIssues, bestSources, inferCategory };
