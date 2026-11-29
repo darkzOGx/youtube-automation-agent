@@ -160,6 +160,12 @@ const VIDEO_PROVIDER_GUIDE = {
     keyUrl: null,
     covers: 'local FFmpeg assembly using generated stills and narration'
   },
+  'history-remotion': {
+    label: 'History video engine — local Remotion 2D history explainers, free (needs Ollama)',
+    keyUrl: null,
+    local: true,
+    covers: 'maps, timelines, photos, characters, Kokoro voice, subtitles, thumbnail and Shorts, rendered by history-video-engine'
+  },
   seedance: {
     label: 'ByteDance Seedance 2.5 — cinematic 30-second multimodal scenes',
     keyUrl: 'https://replicate.com/account/api-tokens',
@@ -423,6 +429,15 @@ class SetupWalkthrough {
       if (providerId === 'slideshow') {
         await db.setSetting('video_provider', 'slideshow');
         console.log(chalk.green('  ✓ Local slideshow selected.'));
+        return;
+      }
+      if (guide.local) {
+        const { HistoryRemotionProvider } = require('./utils/history-remotion-provider');
+        const status = await new HistoryRemotionProvider(this.cm.credentials).checkReadiness();
+        await db.setSetting('video_provider', providerId);
+        console.log(chalk.green(`  ✓ ${guide.label} selected.`));
+        console.log(status.ok ? chalk.green(`  ✓ ${status.message}`) : chalk.yellow(`  ⚠ ${status.message}`));
+        if (!status.ok) console.log(chalk.gray('  Until this is fixed, videos fall back to the local slideshow. Set HISTORY_ENGINE_PATH in .env if the engine is not in ../history-video-engine.'));
         return;
       }
       console.log(chalk.white(`  → ${chalk.blue(guide.keyUrl)} (opening in your browser)`));

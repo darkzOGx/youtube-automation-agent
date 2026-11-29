@@ -408,6 +408,18 @@ class AIVideoGenerator {
     this.logger.info('Generating video from assets...');
     this.lastVideoResult = null;
     try {
+      if (this.mediaGeneration && options.productionId && await this.mediaGeneration.fullVideoProvider()) {
+        this.lastVideoResult = { requestedProvider: 'history-remotion' }; // kept by the fallback below if this throws
+        const { provider, artifacts } = await this.mediaGeneration.renderFullVideo({
+          productionId: options.productionId, script, outputDir: path.dirname(outputPath)
+        });
+        await fs.copyFile(artifacts.video, outputPath);
+        this.lastVideoResult = {
+          requestedProvider: provider.id, actualProvider: provider.id, model: provider.model, mode: 'full-video',
+          generatedSeconds: 0, artifacts, tasks: [], scenes: []
+        };
+        return outputPath;
+      }
       if (this.mediaGeneration && options.productionId) {
         const generated = await this.mediaGeneration.generateClips({
           jobId: options.jobId || null,
@@ -467,6 +479,11 @@ class AIVideoGenerator {
         return produced;
       }
     }
+  }
+
+  // history-remotion voices the video itself (Kokoro), so it does not need a TTS provider.
+  async videoProviderVoicesNarration() {
+    return Boolean(this.mediaGeneration && await this.mediaGeneration.fullVideoProvider());
   }
 
   async generateHybridVideo(clips, visualAssets, audioPath, outputPath, totalDuration) {
