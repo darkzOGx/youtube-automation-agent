@@ -1115,6 +1115,19 @@ class SystemTest {
       replies.push('{}', '{}');
       await rejects(provider.buildEpisode(script), /after a stricter retry/, 'Two invalid answers must fail');
 
+      // Sources and photos are limited to what the research step found; invented ones trigger the retry.
+      const researched = { ...script, metadata: { strategy: {
+        researchSources: [{ url: 'https://en.wikipedia.org/wiki/Pompeii', title: 'Pompeii', excerpt: 'Pompeii was buried in 79 AD.' }],
+        researchImages: [{ title: 'File:Forum.jpg', license: 'CC0' }]
+      } } };
+      const episodeWith = (commonsFile, url) => JSON.stringify({ title: 'Pompeii', chapters: [{ title: 'A', scenes: [{ type: 'photo', narration: 'x', sources: [url], props: { commonsFile } }] }] });
+      prompts.length = 0;
+      replies.push(episodeWith('File:Made up.jpg', 'https://made.up/x'), episodeWith('File:Forum.jpg', 'https://en.wikipedia.org/wiki/Pompeii'));
+      const grounded = await provider.buildEpisode(researched);
+      expect(grounded.chapters[0].scenes[0].props.commonsFile === 'File:Forum.jpg' && prompts.length === 2, 'An invented photo or source must trigger the stricter retry');
+      expect(prompts[0].includes('- File:Forum.jpg (CC0)') && prompts[0].includes('[https://en.wikipedia.org/wiki/Pompeii]'), 'The prompt must list the research photos and sources');
+      expect(/"File:Made up\.jpg" is not one of the listed photos/.test(prompts[1]) && /"https:\/\/made\.up\/x" is not one of the listed source URLs/.test(prompts[1]), 'The retry must name the invented photo and source');
+
       // Full render through the mock CLI: manifest paths come back absolute.
       const outputDir = path.join(root, 'videos');
       replies.push(JSON.stringify({ title: 'Pompeii', chapters: [] }));

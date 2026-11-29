@@ -5,6 +5,7 @@ const { pathToFileURL } = require('url');
 const { VideoProvider } = require('./video-providers');
 const { AITextService } = require('./ai-text-service');
 const { Logger } = require('./logger');
+const { editorialRulesText, sourcesForPrompt } = require('./editorial-rules');
 
 // Contract with history-video-engine (see docs/providers.md):
 //   <engine>/scripts/render.mjs      node scripts/render.mjs --episode <file> --out <dir>
@@ -14,16 +15,6 @@ const ENGINE_CLI = path.join('scripts', 'render.mjs');
 const ENGINE_SCHEMA = path.join('src', 'episode', 'schema.mjs');
 const DEFAULT_TIMEOUT_MS = 4 * 60 * 60 * 1000; // a CPU-only ARM server can take hours for a long video
 const REPO_ROOT = path.resolve(__dirname, '..');
-
-const EDITORIAL_RULES = [
-  'Only established historical facts. Every scene lists the source URLs that back its facts.',
-  'Use only source URLs that appear in the script below. Never invent a URL.',
-  'No predictions about the future.',
-  'Label theories and debated interpretations clearly as such.',
-  'Political history: neutral and factual, give multiple viewpoints, no opinions.',
-  'Disasters: no graphic depictions of death or injury; focus on causes, science, response and impact.',
-  'Archaeology: separate confirmed findings from interpretation; no pseudo-history.'
-];
 
 function enginePathFromEnv() {
   return path.resolve(REPO_ROOT, process.env.HISTORY_ENGINE_PATH || path.join('..', 'history-video-engine'));
@@ -44,6 +35,31 @@ function scriptToText(script = {}) {
 
 function collectSourceUrls(value) {
   return [...new Set(JSON.stringify(value || {}).match(/https?:\/\/[^\s"'<>\\)]+/g) || [])];
+}
+
+// What the research step found for this script: the only sources and Commons photos the episode may use.
+function researchFor(script = {}) {
+  const strategy = script.metadata?.strategy || {};
+  const sources = (strategy.researchSources || []).filter(source => source?.url);
+  const images = (strategy.researchImages || []).filter(image => /^File:/.test(image?.title || ''));
+  return { sources, images, sourceUrls: new Set(sources.length ? sources.map(source => source.url) : collectSourceUrls(script)) };
+}
+
+// Checks the schema cannot make: every source URL and photo must come from the research step,
+// so a small model cannot invent a citation or a Commons file name.
+function episodeIssues(episode, research) {
+  const allowedPhotos = new Set(research.images.map(image => image.title));
+  const issues = [];
+  (episode.chapters || []).forEach((chapter, c) => (chapter.scenes || []).forEach((scene, s) => {
+    const at = `chapters.${c}.scenes.${s}`;
+    for (const url of scene.sources || []) {
+      if (!research.sourceUrls.has(url)) issues.push(`- ${at}.sources: "${url}" is not one of the listed source URLs`);
+    }
+    if (scene.type === 'photo' && !allowedPhotos.has(scene.props?.commonsFile)) {
+      issues.push(`- ${at}.props.commonsFile: "${scene.props?.commonsFile}" is not one of the listed photos${allowedPhotos.size ? '' : ' (there are none: use another scene type)'}`);
+    }
+  }));
+  return issues.join('\n');
 }
 
 function formatIssues(error) {
@@ -118,13 +134,20 @@ class HistoryRemotionProvider extends VideoProvider {
   }
 
   episodePrompt(script, jsonSchema, issues = null) {
-    const sources = collectSourceUrls(script);
+    const research = researchFor(script);
+    const sources = research.sources.length
+      ? sourcesForPrompt(research.sources)
+      : [...research.sourceUrls].join(' ') || 'none were given; use an empty sources list';
+    const photos = research.images.length
+      ? `For photo scenes use ONLY these commonsFile values (copy them exactly):\n${research.images.map(image => `- ${image.title} (${image.license})`).join('\n')}`
+      : 'No photos are available: do not use photo scenes.';
     return [
       'Convert this approved YouTube script into an episode.json for a 2D animated history explainer.',
       'Reply with ONE JSON object that matches the JSON Schema below. No markdown, no comments.',
       jsonSchema ? `JSON Schema:\n${JSON.stringify(jsonSchema)}` : 'Follow the episode.json format of history-video-engine.',
-      `Editorial rules:\n${EDITORIAL_RULES.map(rule => `- ${rule}`).join('\n')}`,
-      `Source URLs available: ${sources.length ? sources.join(' ') : 'none were given; use an empty sources list'}`,
+      `Editorial rules:\n${editorialRulesText()}`,
+      `Source URLs (each scene's "sources" may only use these exact URLs):\n${sources}`,
+      photos,
       `Script:\n${scriptToText(script)}`,
       issues ? `Your previous answer failed validation. Fix exactly these problems and keep everything else:\n${issues}` : ''
     ].filter(Boolean).join('\n\n');
@@ -145,8 +168,8 @@ class HistoryRemotionProvider extends VideoProvider {
         continue;
       }
       const result = schema.safeParse(parsed);
-      if (result.success) return result.data;
-      issues = formatIssues(result.error);
+      issues = result.success ? episodeIssues(result.data, researchFor(script)) : formatIssues(result.error);
+      if (!issues) return result.data;
       this.logger.warn(`episode.json failed schema validation (attempt ${attempt}):\n${issues}`);
     }
     throw new Error(`Ollama could not produce a valid episode.json after a stricter retry:\n${issues}`);
@@ -233,4 +256,4 @@ class HistoryRemotionProvider extends VideoProvider {
   }
 }
 
-module.exports = { HistoryRemotionProvider, enginePathFromEnv, scriptToText, collectSourceUrls };
+module.exports = { HistoryRemotionProvider, enginePathFromEnv, scriptToText, collectSourceUrls, researchFor, episodeIssues };
