@@ -1,5 +1,6 @@
 const { Logger } = require('../utils/logger');
 const { AITextService } = require('../utils/ai-text-service');
+const { editorialRulesText, sourcesForPrompt } = require('../utils/editorial-rules');
 
 class ScriptWriterAgent {
   constructor(db, credentials) {
@@ -106,14 +107,21 @@ class ScriptWriterAgent {
       return null;
     }
 
-    const prompt = `You are writing a YouTube script plan.
+    const prompt = `You are writing the narration of an animated YouTube video that tells a true story.
+Write it like a storyteller, not a lecturer, so an ordinary person can follow and picture every line:
+- Open with one vivid moment (a place, a time, a person), never with "welcome", "hey everyone" or "in this video".
+- Tell events in order. Short sentences, one idea each, plain everyday words. Make numbers concrete.
+- Every sentence should describe something we can see happen: people, places, actions, objects.
+- Sections are the story's stages (for example days or turning points), not "introduction" or "conclusion".
+- End with "closing": one or two sentences on what it changed or what we can still see today. No subscribe or like requests in the story.
 Return only valid JSON with this exact shape:
 {
   "title": "compelling title under 100 characters",
-  "hook": "opening hook in one sentence",
+  "hook": "the opening moment in one or two sentences",
   "sections": [
-    { "title": "section title", "content": ["spoken script bullet"], "duration": 60 }
+    { "title": "short stage name", "content": ["spoken sentence", "spoken sentence"], "duration": 60, "sourceUrls": ["exact supplied source URL backing this section"] }
   ],
+  "closing": "what it changed or what we can still see today",
   "cta": "clear call to action",
   "claims": [
     { "text": "specific factual claim a reviewer must verify", "riskLevel": "standard|high", "sourceUrls": ["exact supplied source URL"] }
@@ -134,16 +142,23 @@ Editorial rationale: ${strategy.planRationale || 'fit the selected topic and aud
 Channel constraints: ${strategy.channelConstraints || 'none beyond the factual-safety rules below'}
 Preferred call to action: ${strategy.callToAction || 'invite the viewer to subscribe'}
 Keywords: ${(strategy.keywords || []).join(', ')}
-Research sources: ${JSON.stringify(strategy.researchSources || [])}
-Avoid fabricated statistics, unsupported claims, and fake urgency. List every externally verifiable factual claim in claims. Use only exact URLs from Research sources; use an empty sourceUrls array when the supplied sources do not support a claim.`;
+Editorial rules (mandatory):
+${editorialRulesText()}
+
+Research sources (the only facts you may state):
+${sourcesForPrompt((strategy.researchSources || []).map(source => source?.passages ? { ...source, excerpt: `${source.excerpt}\n${source.passages}` } : source))}
+
+Tell the story with the facts in these passages, in plain words close to theirs. Add no detail they do not state: no weather, time of day, numbers, motives or feelings from memory.
+Avoid fabricated statistics, unsupported claims, and fake urgency. List every externally verifiable factual claim in claims, each with the exact source URL(s) above that state it. If no supplied source supports a claim, remove it from the script instead of listing it. Use only exact URLs from Research sources.`;
 
     try {
       const response = await this.aiTextService.generateText(prompt, {
         maxTokens: 1800,
-        temperature: 0.7
+        temperature: 0.7,
+        json: true
       });
       const parsed = this.parseAIJsonResponse(response);
-      const sections = this.normalizeAISections(parsed.sections, strategy);
+      const sections = this.normalizeAISections(parsed.sections, strategy, strategy.researchSources || []);
 
       if (!parsed.title || !parsed.hook || sections.length === 0) {
         throw new Error('AI script response missing required fields');
@@ -153,18 +168,21 @@ Avoid fabricated statistics, unsupported claims, and fake urgency. List every ex
       return {
         title: String(parsed.title).slice(0, 100),
         hook: this.normalizeAIHook(parsed.hook),
-        introduction: await this.generateIntroduction(strategy),
+        // No template introduction or recap: they are generic filler ("welcome back", "key points").
+        introduction: null,
         mainContent: {
           sections,
           totalDuration: this.calculateSectionsDuration(sections)
         },
-        conclusion: await this.generateConclusion(strategy),
+        conclusion: { recap: [], finalThought: String(parsed.closing || '').trim(), duration: '0:15' },
         callToAction: this.normalizeAICTA(parsed.cta, strategy),
         duration: this.estimateDuration({ sections }),
         tone: template.tone,
         pacing: template.pacing,
         keywords: strategy.keywords || [],
-        claims: this.normalizeAIClaims(parsed.claims, strategy.researchSources || []),
+        // Claims left without a supplied source are dropped here; the claim check then flags any
+        // that are still in the narration, which blocks approval.
+        claims: this.normalizeAIClaims(parsed.claims, strategy.researchSources || []).filter(claim => claim.sourceUrls.length),
         metadata: {
           strategy,
           generatedAt: new Date().toISOString(),
@@ -205,10 +223,11 @@ Avoid fabricated statistics, unsupported claims, and fake urgency. List every ex
     };
   }
 
-  normalizeAISections(sections, strategy) {
+  normalizeAISections(sections, strategy, sources = []) {
     if (!Array.isArray(sections)) {
       return [];
     }
+    const allowedUrls = new Set(sources.map(source => source?.url).filter(Boolean));
 
     return sections
       .slice(0, 8)
@@ -225,7 +244,8 @@ Avoid fabricated statistics, unsupported claims, and fake urgency. List every ex
           type: 'ai_generated',
           title: String(section.title || `${strategy.topic} Part ${index + 1}`).trim(),
           content,
-          duration: parseInt(section.duration, 10) || 60
+          duration: parseInt(section.duration, 10) || 60,
+          sourceUrls: [...new Set((Array.isArray(section.sourceUrls) ? section.sourceUrls : []).map(String).filter(url => allowedUrls.has(url)))]
         };
       })
       .filter(section => section.title && section.content.length > 0);
@@ -689,12 +709,14 @@ Avoid fabricated statistics, unsupported claims, and fake urgency. List every ex
     fullScript += `[${script.hook.duration}] HOOK\n`;
     fullScript += `${script.hook.text}\n\n`;
     
-    // Introduction
-    fullScript += `[${script.introduction.duration}] INTRODUCTION\n`;
-    fullScript += `${script.introduction.greeting}\n`;
-    fullScript += `${script.introduction.topicIntro}\n`;
-    fullScript += `${script.introduction.valueProposition}\n`;
-    fullScript += `${script.introduction.credibility}\n\n`;
+    // Introduction (template scripts only; AI scripts open straight from the hook)
+    if (script.introduction) {
+      fullScript += `[${script.introduction.duration}] INTRODUCTION\n`;
+      fullScript += `${script.introduction.greeting}\n`;
+      fullScript += `${script.introduction.topicIntro}\n`;
+      fullScript += `${script.introduction.valueProposition}\n`;
+      fullScript += `${script.introduction.credibility}\n\n`;
+    }
     
     // Main Content
     fullScript += 'MAIN CONTENT\n';

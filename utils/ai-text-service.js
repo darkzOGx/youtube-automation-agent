@@ -12,6 +12,31 @@ const GEMINI_DEFAULT_MODEL = GEMINI_MODELS[0];
 // Floor for the single retry after a thinking model exhausts a small budget.
 const GEMINI_THINKING_RETRY_MIN_TOKENS = 1024;
 
+const OLLAMA_DEFAULT_BASE_URL = 'http://127.0.0.1:11434/v1';
+// CPU-only inference of a 7B model can take minutes for a full script.
+const OLLAMA_DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
+const OLLAMA_STRICT_JSON_INSTRUCTION =
+  'Your previous answer was not valid JSON. Respond with one valid JSON object only: no markdown, no code fences, no comments, no text before or after it. Use double quotes for every key and string.';
+
+function ollamaBaseURL(baseURL) {
+  return String(baseURL || process.env.OLLAMA_BASE_URL || OLLAMA_DEFAULT_BASE_URL).replace(/\/+$/, '');
+}
+
+function ollamaTimeoutMs() {
+  const value = Number(process.env.OLLAMA_TIMEOUT_MS);
+  return Number.isFinite(value) && value > 0 ? value : OLLAMA_DEFAULT_TIMEOUT_MS;
+}
+
+function isValidJSON(text) {
+  const cleaned = String(text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/i, '').trim();
+  try {
+    JSON.parse(cleaned);
+    return true;
+  } catch (_error) {
+    return false;
+  }
+}
+
 const PROVIDERS = {
   openai: {
     name: 'OpenAI',
@@ -73,6 +98,15 @@ const PROVIDERS = {
     // silently switch Gemini users with a video key over to MiniMax text.
     envKey: 'MINIMAX_TEXT_API_KEY',
   },
+  ollama: {
+    name: 'Ollama (local)',
+    baseURL: OLLAMA_DEFAULT_BASE_URL,
+    defaultModel: 'qwen2.5:7b',
+    models: ['qwen2.5:7b'],
+    // No API key: setting OLLAMA_MODEL is what selects Ollama from the environment.
+    envKey: 'OLLAMA_MODEL',
+    local: true,
+  },
 };
 
 class AITextService {
@@ -82,6 +116,8 @@ class AITextService {
     this.gemini = null;
     this.model = null;
     this.providerName = null;
+    this.isOllama = false;
+    this.baseURL = null;
 
     this._init(credentials);
   }
@@ -90,6 +126,10 @@ class AITextService {
     const provider = credentials.aiProvider?.provider;
     const apiKey = credentials.aiProvider?.apiKey;
     const model = credentials.aiProvider?.model;
+
+    if (provider && PROVIDERS[provider]?.local) {
+      return this._initOllama(credentials.aiProvider.baseURL, model || process.env.OLLAMA_MODEL || process.env.AI_MODEL);
+    }
 
     if (provider && PROVIDERS[provider] && apiKey) {
       return this._initOpenAICompatible(PROVIDERS[provider], apiKey, model || process.env.AI_MODEL);
@@ -103,7 +143,14 @@ class AITextService {
       );
     }
 
+    // An explicit OLLAMA_MODEL wins over cloud keys in .env, which are often
+    // present only for images and narration.
+    if (process.env.OLLAMA_MODEL) {
+      return this._initOllama(null, process.env.OLLAMA_MODEL);
+    }
+
     for (const [id, preset] of Object.entries(PROVIDERS)) {
+      if (preset.local) continue;
       const key = process.env[preset.envKey];
       if (key) {
         const envModel = (id === 'openai' ? process.env.OPENAI_MODEL : null) || process.env.AI_MODEL;
@@ -124,6 +171,77 @@ class AITextService {
     this.model = model || preset.defaultModel;
     this.providerName = preset.name;
     this.logger.info(`${preset.name} initialized (model: ${this.model})`);
+  }
+
+  _initOllama(baseURL, model) {
+    this.baseURL = ollamaBaseURL(baseURL);
+    // Ollama ignores the key, but the SDK requires one. No SDK retries: a
+    // timed-out CPU generation should not silently run two more times.
+    this.client = new OpenAI({ apiKey: 'ollama', baseURL: this.baseURL, timeout: ollamaTimeoutMs(), maxRetries: 0 });
+    this.model = model || PROVIDERS.ollama.defaultModel;
+    this.providerName = PROVIDERS.ollama.name;
+    this.isOllama = true;
+    this.logger.info(`Ollama initialized (${this.baseURL}, model: ${this.model})`);
+  }
+
+  // Configured means the server answers GET /api/tags and lists the model.
+  async checkOllama({ timeoutMs = 5000 } = {}) {
+    const root = this.baseURL.replace(/\/v1$/, '');
+    let response;
+    try {
+      response = await fetch(`${root}/api/tags`, { signal: AbortSignal.timeout(timeoutMs) });
+    } catch (error) {
+      return { ok: false, message: `Ollama server at ${root} did not respond (${error.message}). Start Ollama or set OLLAMA_BASE_URL.` };
+    }
+    if (!response.ok) {
+      return { ok: false, message: `Ollama server at ${root} returned HTTP ${response.status} for /api/tags.` };
+    }
+    const body = await response.json().catch(() => ({}));
+    const names = (Array.isArray(body.models) ? body.models : []).flatMap(entry => [entry.name, entry.model]).filter(Boolean);
+    const wanted = this.model.includes(':') ? this.model : `${this.model}:latest`;
+    if (!names.includes(this.model) && !names.includes(wanted)) {
+      return { ok: false, message: `Ollama model "${this.model}" is not installed. Run: ollama pull ${this.model}` };
+    }
+    return { ok: true, message: `Ollama is running at ${root} with model ${this.model}.` };
+  }
+
+  // Streams the reply. A non-streamed request sends no response headers until the whole answer is
+  // generated, and Node's fetch (undici) drops a request after 5 minutes without headers, whatever
+  // the SDK timeout says; long CPU-only generations hit that. Streaming sends headers at once.
+  async _ollamaCompletion(request) {
+    const response = await this.client.chat.completions.create({ ...request, stream: true });
+    if (!response || typeof response[Symbol.asyncIterator] !== 'function') return this._extractContent(response);
+    let text = '';
+    for await (const chunk of response) text += chunk?.choices?.[0]?.delta?.content || '';
+    return text;
+  }
+
+  async _generateOllama(prompt, { model, maxTokens, temperature, json }) {
+    const request = {
+      model,
+      messages: [{ role: 'user', content: prompt }],
+      temperature,
+      max_tokens: maxTokens,
+    };
+    if (!json) {
+      return this._ollamaCompletion(request);
+    }
+
+    // Ollama maps json_object to its format: "json" constrained decoding.
+    request.response_format = { type: 'json_object' };
+    const first = await this._ollamaCompletion(request);
+    if (isValidJSON(first)) return first;
+
+    this.logger.warn('Ollama returned invalid JSON; retrying once with a stricter prompt');
+    const retry = await this._ollamaCompletion({
+      ...request,
+      messages: [{ role: 'system', content: OLLAMA_STRICT_JSON_INSTRUCTION }, ...request.messages],
+      temperature: Math.min(temperature, 0.2),
+    });
+    if (!isValidJSON(retry)) {
+      throw new Error(`Ollama model ${model} returned invalid JSON twice. Try a larger model or raise maxTokens.`);
+    }
+    return retry;
   }
 
   _initGemini(apiKey, model) {
@@ -174,6 +292,10 @@ class AITextService {
 
     if (!this.client) {
       throw new Error('No AI text provider configured');
+    }
+
+    if (this.isOllama) {
+      return this._generateOllama(prompt, { model, maxTokens, temperature, json: Boolean(options.json) });
     }
 
     const params = {
@@ -262,7 +384,9 @@ class AITextService {
       // A null/empty body used to surface as cryptic "Unexpected end of JSON input"
       // in the agents' JSON parsers. Report the real cause instead.
       throw new Error(
-        `${this.providerName} returned an empty response. Check the API key and model quota.`
+        this.isOllama
+          ? `${this.providerName} returned an empty response. Check that model ${this.model} is installed and the request did not time out.`
+          : `${this.providerName} returned an empty response. Check the API key and model quota.`
       );
     }
     return content;

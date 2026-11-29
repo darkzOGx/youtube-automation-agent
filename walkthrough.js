@@ -132,6 +132,25 @@ const AI_PROVIDER_GUIDE = {
       credentials.aiProvider = { provider: 'minimax', apiKey, model };
     },
     validationCreds: (apiKey, model) => ({ aiProvider: { provider: 'minimax', apiKey, model } })
+  },
+  ollama: {
+    label: 'Ollama — free local models on your own machine, no API key',
+    keyUrl: 'https://ollama.com/download',
+    keyHint: 'no key needed — you enter your Ollama server URL instead',
+    instructions: [
+      'Install Ollama (or run the ollama/ollama Docker image)',
+      `Pull a model: ollama pull ${PROVIDERS.ollama.defaultModel}`,
+      'Keep the server running (default port 11434)'
+    ],
+    models: [...PROVIDERS.ollama.models],
+    defaultModel: PROVIDERS.ollama.defaultModel,
+    covers: 'scripts only (add a Gemini or OpenAI key for images/voice)',
+    local: true,
+    // For a local provider the "key" prompt collects the server base URL.
+    save(credentials, baseURL, model) {
+      credentials.aiProvider = { provider: 'ollama', baseURL, model };
+    },
+    validationCreds: (baseURL, model) => ({ aiProvider: { provider: 'ollama', baseURL, model } })
   }
 };
 
@@ -140,6 +159,12 @@ const VIDEO_PROVIDER_GUIDE = {
     label: 'Local slideshow — no external video charges',
     keyUrl: null,
     covers: 'local FFmpeg assembly using generated stills and narration'
+  },
+  'history-remotion': {
+    label: 'History video engine — local Remotion 2D history explainers, free (needs Ollama)',
+    keyUrl: null,
+    local: true,
+    covers: 'maps, timelines, photos, characters, Kokoro voice, subtitles, thumbnail and Shorts, rendered by history-video-engine'
   },
   seedance: {
     label: 'ByteDance Seedance 2.5 — cinematic 30-second multimodal scenes',
@@ -302,7 +327,12 @@ class SetupWalkthrough {
     this.openBrowser(guide.keyUrl);
 
     while (true) {
-      const { apiKey } = await inquirer.prompt([{
+      const { apiKey } = await inquirer.prompt([guide.local ? {
+        type: 'input',
+        name: 'apiKey',
+        message: 'Ollama base URL (OpenAI-compatible endpoint):',
+        default: process.env.OLLAMA_BASE_URL || PROVIDERS.ollama.baseURL
+      } : {
         type: 'password',
         name: 'apiKey',
         mask: '*',
@@ -314,7 +344,12 @@ class SetupWalkthrough {
         return;
       }
 
-      const { model } = await inquirer.prompt([{
+      const { model } = await inquirer.prompt([guide.local ? {
+        type: 'input',
+        name: 'model',
+        message: 'Model to use (as listed by "ollama list"):',
+        default: process.env.OLLAMA_MODEL || guide.defaultModel
+      } : {
         type: 'list',
         name: 'model',
         message: 'Model to use:',
@@ -322,7 +357,7 @@ class SetupWalkthrough {
         default: guide.defaultModel
       }]);
 
-      console.log(chalk.gray('  Testing your key with a tiny request...'));
+      console.log(chalk.gray(guide.local ? '  Checking the Ollama server and model...' : '  Testing your key with a tiny request...'));
       const ok = await this.validateAIKey(guide, apiKey.trim(), model);
 
       if (ok) {
@@ -356,6 +391,11 @@ class SetupWalkthrough {
 
     try {
       const service = new AITextService(guide.validationCreds(apiKey, model));
+      if (service.isOllama) {
+        const status = await service.checkOllama();
+        if (!status.ok) console.log(chalk.red(`  ✗ ${status.message}`));
+        return status.ok;
+      }
       const reply = await service.generateText('Reply with the single word OK.', { maxTokens: 256, temperature: 0 });
       return typeof reply === 'string' && reply.length > 0;
     } catch (error) {
@@ -389,6 +429,15 @@ class SetupWalkthrough {
       if (providerId === 'slideshow') {
         await db.setSetting('video_provider', 'slideshow');
         console.log(chalk.green('  ✓ Local slideshow selected.'));
+        return;
+      }
+      if (guide.local) {
+        const { HistoryRemotionProvider } = require('./utils/history-remotion-provider');
+        const status = await new HistoryRemotionProvider(this.cm.credentials).checkReadiness();
+        await db.setSetting('video_provider', providerId);
+        console.log(chalk.green(`  ✓ ${guide.label} selected.`));
+        console.log(status.ok ? chalk.green(`  ✓ ${status.message}`) : chalk.yellow(`  ⚠ ${status.message}`));
+        if (!status.ok) console.log(chalk.gray('  Until this is fixed, videos fall back to the local slideshow. Set HISTORY_ENGINE_PATH in .env if the engine is not in ../history-video-engine.'));
         return;
       }
       console.log(chalk.white(`  → ${chalk.blue(guide.keyUrl)} (opening in your browser)`));

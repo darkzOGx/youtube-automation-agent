@@ -32,10 +32,12 @@ class SystemTest {
       { name: 'Scene-Aware Retention Studio', test: () => this.testSceneAwareRetentionStudio() },
       { name: 'Production Readiness Gate', test: () => this.testProductionReadinessGate() },
       { name: 'Durable Multi-Provider Video Generation', test: () => this.testVideoProviderLayer() },
+      { name: 'History Remotion Video Provider', test: () => this.testHistoryRemotionProvider() },
       { name: 'Scene Repair Studio', test: () => this.testSceneRepairStudio() },
       { name: 'Narration Reliability and Recovery', test: () => this.testNarrationReliability() },
       { name: 'Shorts Repurposing Studio', test: () => this.testShortsRepurposingStudio() },
       { name: 'Research and Provenance Desk', test: () => this.testProvenanceDesk() },
+      { name: 'Sourced Research and Claim Check', test: () => this.testSourcedResearch() },
       { name: 'DarkzSEO Discoverability Preflight', test: () => this.testDiscoverabilityPreflight() },
       { name: 'Open Issue Regressions', test: () => this.testOpenIssueRegressions() },
       { name: 'Reported Issue Fixes (#63, #65, #66)', test: () => this.testReportedIssueFixes() },
@@ -45,6 +47,7 @@ class SystemTest {
       { name: 'Publishing Safety', test: () => this.testPublishingSafety() },
       { name: 'Multi-Provider Credential Validation', test: () => this.testCredentialValidation() },
       { name: 'AI Text Service Token Compatibility', test: () => this.testAITextServiceTokenParams() },
+      { name: 'Ollama Local Text Provider', test: () => this.testOllamaProvider() },
       { name: 'Placeholder Scheduling Guard', test: () => this.testPlaceholderSchedulingGuard() },
       { name: 'FFmpeg Resolution', test: () => this.testFFmpegResolution() },
       { name: 'Gemini Media Provider Selection', test: () => this.testGeminiMediaProvider() },
@@ -1034,6 +1037,243 @@ class SystemTest {
     this.logger.info('Production readiness gate test completed successfully');
   }
 
+  async testHistoryRemotionProvider() {
+    const fs = require('fs').promises;
+    const os = require('os');
+    const { HistoryRemotionProvider, narrationBlocks } = require('./utils/history-remotion-provider');
+    const { VideoProviderRegistry } = require('./utils/video-providers');
+    const { AIVideoGenerator } = require('./utils/ai-video-generator');
+    const { ProductionManagementAgent } = require('./agents/production-management-agent');
+    const { VIDEO_PROVIDER_GUIDE } = require('./walkthrough');
+
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-history-engine-'));
+    const engine = path.join(root, 'history-video-engine');
+    const saved = { HISTORY_ENGINE_PATH: process.env.HISTORY_ENGINE_PATH, MOCK_ENGINE_MODE: process.env.MOCK_ENGINE_MODE };
+    const finalPath = path.join(__dirname, 'data', 'videos', 'prod_historytest_final.mp4');
+    const expect = (condition, message) => { if (!condition) throw new Error(message); };
+    const rejects = async (promise, pattern, message) => {
+      try { await promise; } catch (error) {
+        expect(pattern.test(error.message), `${message} (got: ${error.message})`);
+        return;
+      }
+      throw new Error(message);
+    };
+
+    try {
+      // Default path is the sibling folder; a missing engine is unavailable and never auto-selected.
+      delete process.env.HISTORY_ENGINE_PATH;
+      const defaulted = new HistoryRemotionProvider({});
+      expect(defaulted.enginePath === path.resolve(__dirname, '..', 'history-video-engine'), 'HISTORY_ENGINE_PATH must default to ../history-video-engine');
+      process.env.HISTORY_ENGINE_PATH = path.join(root, 'missing');
+      const missing = new HistoryRemotionProvider({});
+      expect(!missing.isAvailable() && /not found/.test(missing.unavailableReason()), 'A missing engine must be unavailable with a clear reason');
+      const registry = new VideoProviderRegistry({}, { providers: { 'history-remotion': missing } });
+      expect(registry.select('history-remotion').id === 'slideshow', 'An unavailable history-remotion must route to the slideshow');
+      expect(registry.select('auto').id !== 'history-remotion', 'Automatic clip routing must never pick a full-video provider');
+
+      // Mock engine: a real Node CLI and a duck-typed schema module.
+      await fs.mkdir(path.join(engine, 'scripts'), { recursive: true });
+      await fs.mkdir(path.join(engine, 'src', 'episode'), { recursive: true });
+      await fs.writeFile(path.join(engine, 'src', 'episode', 'schema.mjs'), [
+        'const TYPES = ["map", "timeline", "photo", "chart", "character", "title", "street", "panorama", "oldmap", "interior", "stat", "calendar", "portrait", "thennow"];',
+        'const sceneOk = (s) => TYPES.includes(s.type) && !(s.type === "chart" && !((s.props.items || []).length >= 2));',
+        'export const sceneSchema = { safeParse(s) { return sceneOk(s) ? { success: true, data: s } : { success: false, error: { issues: [{ path: ["props"], message: "Invalid scene" }] } }; } };',
+        'export const episodeJsonSchema = { type: "object", required: ["metadata", "chapters"] };',
+        'export const episodeSchema = { safeParse(v) {',
+        '  const issues = [];',
+        '  if (!["disaster", "political", "science", "archaeology"].includes(v?.metadata?.category)) issues.push({ path: ["metadata", "category"], message: "Invalid option" });',
+        '  (v?.chapters || []).forEach((c, i) => c.scenes.forEach((s, j) => { if (!TYPES.includes(s.type)) issues.push({ path: ["chapters", i, "scenes", j, "type"], message: "Invalid type" }); }));',
+        '  return issues.length ? { success: false, error: { issues } } : { success: true, data: v };',
+        '} };'
+      ].join('\n'));
+      await fs.writeFile(path.join(engine, 'scripts', 'render.mjs'), [
+        'import fs from "node:fs"; import path from "node:path";',
+        'const args = process.argv.slice(2); const get = flag => args[args.indexOf(flag) + 1];',
+        'const out = get("--out"); const mode = process.env.MOCK_ENGINE_MODE;',
+        'if (mode === "fail") { console.error("render exploded"); process.exit(3); }',
+        'if (mode === "hang") { setInterval(() => {}, 1000); } else {',
+        '  JSON.parse(fs.readFileSync(get("--episode"), "utf8"));',
+        '  for (const f of ["video.mp4", "thumb.png", "captions.srt", "short-1.mp4"]) fs.writeFileSync(path.join(out, f), "x");',
+        '  const manifest = mode === "escape" ? { video: "../../outside.mp4" } : { video: "video.mp4", thumbnail: "thumb.png", subtitles: "captions.srt", shorts: ["short-1.mp4"] };',
+        '  fs.writeFileSync(path.join(out, "manifest.json"), JSON.stringify(manifest));',
+        '}'
+      ].join('\n'));
+
+      const prompts = [];
+      let jsonOption = null;
+      const replies = [];
+      const textService = {
+        generateText: async (prompt, options) => { prompts.push(prompt); jsonOption = options.json; return replies.shift(); },
+        checkOllama: async () => ({ ok: true, message: 'Ollama is running' })
+      };
+      const provider = new HistoryRemotionProvider({}, { enginePath: engine, textService, timeoutMs: 1500 });
+      expect(provider.isAvailable(), 'The mock engine must be available');
+      expect((await provider.checkReadiness()).ok, 'checkReadiness must pass with engine, schema and Ollama present');
+      const hook = 'Vesuvius erupted in 79 AD.';
+      const script = { title: 'Pompeii', hook: { text: hook }, claims: [{ text: hook, sourceUrls: ['https://en.wikipedia.org/wiki/Pompeii'] }] };
+      const VALID = JSON.stringify({ category: 'disaster', blocks: [{ id: 1, type: 'title', sources: [], props: { text: 'Vesuvius' } }] });
+
+      // The model only chooses visuals for numbered blocks; the narration is copied from the script.
+      // A bad category or scene type is repaired in code, without another multi-minute model call.
+      replies.push(JSON.stringify({ category: 'sports', blocks: [{ id: 1, type: 'magic', sources: [], props: {} }] }));
+      const episode = await provider.buildEpisode(script);
+      expect(prompts.length === 1 && jsonOption === true, 'Repairable answers must not cost a second model call (JSON mode)');
+      expect(episode.metadata.title === 'Pompeii' && episode.metadata.category === 'disaster', 'An invalid category must be inferred from the title and hook');
+      expect(episode.chapters[0].scenes[0].type === 'panorama' && episode.chapters[0].scenes[0].narration === hook, 'An invalid scene must become an animated set piece that keeps the script narration');
+      expect(prompts[0].includes('- street: {"fire"') && prompts[0].includes('- calendar:'), 'The prompt must offer the animated set pieces');
+      expect(prompts[0].includes(`[1] (Hook) ${hook}`) && prompts[0].includes('https://en.wikipedia.org/wiki/Pompeii'), 'The prompt must list numbered blocks and source URLs');
+      expect(!prompts[0].includes('JSON Schema:'), 'The prompt must use the compact scene spec, not the full JSON Schema');
+
+      // Only unreadable JSON is sent back to the model, once.
+      prompts.length = 0;
+      replies.push('not json', VALID);
+      await provider.buildEpisode(script);
+      expect(prompts.length === 2 && /not valid JSON/.test(prompts[1]), 'Unreadable JSON must get one stricter retry');
+      replies.push('x', 'y');
+      await rejects(provider.buildEpisode(script), /after a stricter retry/, 'Two unreadable answers must fail');
+
+      // A skipped block or a chart the engine rejects is replaced, and keeps its narration.
+      const threeBlocks = { ...script, mainContent: { sections: [
+        { title: 'The eruption', content: ['Ash and pumice fell on the town of Pompeii for many long hours, covering all of its streets, roofs and gardens.'] },
+        { title: 'Numbers', content: ['The ash was about six metres deep.'] }
+      ] } };
+      prompts.length = 0;
+      const partial = JSON.stringify({ category: 'disaster', blocks: [
+        { id: 1, type: 'title', sources: [], props: { text: 'Vesuvius' } },
+        { id: 3, type: 'chart', sources: ['https://en.wikipedia.org/wiki/Pompeii'], props: { kind: 'bars', title: 'Depth', items: [{ label: 'Ash', value: 6 }] } }
+      ] });
+      replies.push(partial, partial);
+      const patched = await provider.buildEpisode(threeBlocks);
+      // The hook opens the first story chapter, so blocks 1-2 are "The eruption" and block 3 is "Numbers".
+      const [skipped, chart] = [patched.chapters[0].scenes[1], patched.chapters[1].scenes[0]];
+      expect(patched.chapters.map(c => c.title).join('|') === 'The eruption|Numbers', 'The hook must join the first story chapter');
+      expect(prompts.length === 2 && /also return blocks 2/.test(prompts[1]) && prompts[0].includes('Return exactly 3 entries'), 'A reply covering too few blocks must be asked for once more');
+      expect(skipped.type === 'street' && skipped.props.fire > 0 && skipped.narration === 'Ash and pumice fell on the town of Pompeii for many long hours, covering all of its streets, roofs and gardens.', 'A block still skipped must become a fitting animated set piece with its narration');
+      expect(chart.type === 'panorama' && chart.narration === 'The ash was about six metres deep.', 'A scene the engine schema rejects must be replaced by an animated set piece');
+
+      // Long sections are split, but a chapter never exceeds the engine's 12 scenes.
+      const long = narrationBlocks({ title: 'x', mainContent: { sections: [{ title: 'Long', content: [Array.from({ length: 200 }, (_, i) => `Sentence ${i} has a few words.`).join(' ')] }] } });
+      const longChapter = long.filter(block => block.chapter === 'Long');
+      expect(longChapter.length > 1 && longChapter.length <= 12 && longChapter.every(block => block.text.length <= 900), 'Long narration must split into at most 12 blocks per chapter');
+
+      // The episode step gets its own, longer Ollama timeout.
+      const savedTimeout = process.env.HISTORY_EPISODE_TIMEOUT_MS;
+      process.env.HISTORY_EPISODE_TIMEOUT_MS = '1234567';
+      expect(new HistoryRemotionProvider({}, { enginePath: engine }).ollama().client.timeout === 1234567, 'HISTORY_EPISODE_TIMEOUT_MS must set the episode step timeout');
+      if (savedTimeout === undefined) delete process.env.HISTORY_EPISODE_TIMEOUT_MS; else process.env.HISTORY_EPISODE_TIMEOUT_MS = savedTimeout;
+
+      // Sources and photos are limited to what the research step found; invented ones are replaced.
+      const researched = { ...script, metadata: { strategy: {
+        researchSources: [
+          { url: 'https://en.wikipedia.org/wiki/Pompeii', title: 'Pompeii', excerpt: 'Pompeii was a Roman town.' },
+          { url: 'https://en.wikipedia.org/wiki/Mount_Vesuvius', title: 'Mount Vesuvius', excerpt: 'Vesuvius erupted in 79 AD.' }
+        ],
+        researchImages: [{ title: 'File:Forum.jpg', license: 'CC0' }]
+      } } };
+      prompts.length = 0;
+      replies.push(JSON.stringify({ category: 'disaster', blocks: [{ id: 1, type: 'photo', sources: ['https://made.up/x'], props: { commonsFile: 'File:Made up.jpg', caption: 'Forum' } }] }));
+      const grounded = await provider.buildEpisode(researched);
+      const photoScene = grounded.chapters[0].scenes[0];
+      expect(prompts.length === 1 && photoScene.props.commonsFile === 'File:Forum.jpg', 'An invented photo must be swapped for a research photo');
+      expect(photoScene.sources[0] === 'https://en.wikipedia.org/wiki/Mount_Vesuvius' && !photoScene.sources.includes('https://made.up/x'), 'An invented source must be dropped and the best-matching research source used');
+      expect(prompts[0].includes('- File:Forum.jpg (CC0)') && prompts[0].includes('[https://en.wikipedia.org/wiki/Pompeii]'), 'The prompt must list the research photos and sources');
+
+      // Photos are evidence, not the main visual: never two in a row.
+      const twoPhotos = { ...researched, mainContent: { sections: [{ title: 'Ruins', content: ['The forum still stands today.'] }] } };
+      replies.push(JSON.stringify({ category: 'archaeology', blocks: [1, 2].map(id => ({ id, type: 'photo', sources: ['https://en.wikipedia.org/wiki/Pompeii'], props: { commonsFile: 'File:Forum.jpg', caption: 'Forum' } })) }));
+      const photoEpisode = await provider.buildEpisode(twoPhotos);
+      const photoTypes = photoEpisode.chapters.flatMap(c => c.scenes.map(s => s.type));
+      expect(photoTypes[0] === 'photo' && photoTypes[1] !== 'photo', 'Two photos in a row must not happen');
+
+      // From the server run: 8 of 14 beats were the same panorama, and an interior was dropped over a 21-character name.
+      const sentence = i => `Beat ${i} tells how the fire moved through the old wooden houses of the city near the river and the people carried what they could save.`;
+      const samey = { ...researched, mainContent: { sections: [{ title: 'Fire', content: [Array.from({ length: 6 }, (_, i) => sentence(i)).join(' ')] }] } };
+      replies.push(JSON.stringify({ category: 'disaster', blocks: Array.from({ length: 8 }, (_, i) => i === 1
+        ? { id: 2, type: 'interior', sources: ['https://en.wikipedia.org/wiki/Pompeii'], props: { room: 'palace', characters: [{ role: 'ruler', name: 'Sir Thomas Bloodworth', action: 'talk' }] } }
+        : { id: i + 1, type: 'panorama', sources: ['https://en.wikipedia.org/wiki/Pompeii'], props: { fire: 0.6, time: 'night' } }) }));
+      const variedTypes = (await provider.buildEpisode(samey)).chapters.flatMap(c => c.scenes);
+      const runs = variedTypes.map(s => s.type).filter((type, i, all) => i >= 2 && type === all[i - 1] && type === all[i - 2]);
+      expect(variedTypes.length >= 4 && runs.length === 0, `No scene type may appear 3 times in a row: ${variedTypes.map(s => s.type).join(', ')}`);
+      expect(variedTypes.some(s => s.type === 'interior' && s.props.characters[0].name === 'Thomas Bloodworth'), 'A too-long character name must be shortened, not drop the scene');
+      replies.push(JSON.stringify({ category: 'disaster', blocks: [1, 2, 3, 4, 5, 6, 7].map(id => ({ id, type: 'portrait', sources: ['https://en.wikipedia.org/wiki/Pompeii'],
+        props: id % 2 ? { role: 'ruler', name: 'Thomas Bloodworth', title: 'Lord Mayor of London' } : { role: 'ruler', name: 'Charles II', title: 'King of England' } })) }));
+      const portraits = (await provider.buildEpisode(samey)).chapters.flatMap(c => c.scenes).filter(s => s.type === 'portrait');
+      replies.push(JSON.stringify({ category: 'disaster', blocks: [1, 2, 3, 4, 5, 6, 7].map(id => id === 1
+        ? { id, type: 'interior', sources: ['https://en.wikipedia.org/wiki/Pompeii'], props: { room: 'home', characters: [] } }
+        : { id, type: 'street', sources: ['https://en.wikipedia.org/wiki/Pompeii'], props: { fire: 0.5, label: 'The Great Fire of London changed the landscape' } }) }));
+      const tidy = (await provider.buildEpisode(samey)).chapters.flatMap(c => c.scenes);
+      expect(!tidy.some(s => s.type === 'interior') && tidy.filter(s => s.props.label).every(s => s.props.label === 'The Great Fire of London changed the'), 'An empty room must be replaced and long labels cut at a word');
+      expect(portraits[0]?.props.role === 'elder' && portraits[1]?.props.role === 'ruler', `${JSON.stringify(portraits.map(p => p.props))} A mayor must not wear the ruler crown; a king keeps it`);
+
+      // Full render through the mock CLI: manifest paths come back absolute.
+      const outputDir = path.join(root, 'videos');
+      replies.push(VALID);
+      delete process.env.MOCK_ENGINE_MODE;
+      const result = await provider.render({ script, productionId: 'prod_1', outputDir });
+      expect(result.video === path.join(outputDir, 'history-remotion', 'prod_1', 'render', 'video.mp4'), 'render must return the manifest video path');
+      expect(result.thumbnail && result.subtitles && result.shorts.length === 1, 'render must return thumbnail, subtitles and Shorts');
+      expect(JSON.parse(await fs.readFile(result.episodePath, 'utf8')).metadata.title === 'Pompeii', 'episode.json must be written');
+
+      process.env.MOCK_ENGINE_MODE = 'fail';
+      replies.push(VALID);
+      await rejects(provider.render({ script, productionId: 'prod_2', outputDir }), /exited with code 3: render exploded/, 'A failed CLI must report its exit code and stderr');
+      process.env.MOCK_ENGINE_MODE = 'escape';
+      replies.push(VALID);
+      await rejects(provider.render({ script, productionId: 'prod_3', outputDir }), /outside/, 'manifest.json paths outside the output folder must be rejected');
+      process.env.MOCK_ENGINE_MODE = 'hang';
+      replies.push(VALID);
+      await rejects(provider.render({ script, productionId: 'prod_4', outputDir }), /timed out after 1500 ms/, 'A hung render must stop at HISTORY_RENDER_TIMEOUT_MS');
+      delete process.env.MOCK_ENGINE_MODE;
+
+      // Render failure falls back to the slideshow and records why.
+      const generator = new AIVideoGenerator({}, {
+        mediaGeneration: {
+          fullVideoProvider: async () => provider,
+          renderFullVideo: async () => { throw new Error('engine broke'); }
+        }
+      });
+      generator.generateSlideshowVideo = async (_s, _v, _a, out) => out;
+      const fallbackPath = await generator.generateVideo({ title: 'x' }, [], null, path.join(root, 'fallback.mp4'), { productionId: 'prod_5' });
+      expect(fallbackPath.endsWith('fallback.mp4') && generator.lastVideoResult.actualProvider === 'slideshow', 'A failed render must fall back to the slideshow');
+      expect(generator.lastVideoResult.requestedProvider === 'history-remotion' && generator.lastVideoResult.fallbackReason === 'engine broke', 'The fallback must record the requested provider and reason');
+
+      // Production: engine artifacts replace captions/thumbnail; a silent slideshow fallback is never ready.
+      const agent = new ProductionManagementAgent(null, {});
+      const artifacts = { video: result.video, thumbnail: result.thumbnail, subtitles: result.subtitles, shorts: result.shorts, episodePath: result.episodePath, manifestPath: result.manifestPath };
+      const fakeGenerator = (actualProvider) => ({
+        isUsableAudioFile: async () => false,
+        videoProviderVoicesNarration: async () => true,
+        lastVideoResult: null,
+        async generateVideo(_s, _v, _a, out) {
+          await fs.mkdir(path.dirname(out), { recursive: true });
+          await fs.writeFile(out, 'mp4');
+          this.lastVideoResult = { actualProvider, artifacts, fallbackReason: actualProvider === 'slideshow' ? 'engine broke' : undefined };
+          return out;
+        }
+      });
+      const production = () => ({ id: 'prod_historytest', script: {}, estimatedDuration: 60, timeline: {}, assets: { audio: { path: 'x.info' }, video: {}, thumbnail: { path: 'old.png' }, captions: { path: 'old.srt' } } });
+      agent.aiVideoGenerator = fakeGenerator('history-remotion');
+      const rendered = production();
+      await agent.assembleVideo(rendered);
+      expect(!rendered.assets.finalVideo.simulated && rendered.assets.captions.path === result.subtitles && rendered.assets.thumbnail.path === result.thumbnail && rendered.assets.engineShorts.length === 1,
+        'A history-remotion video must not need TTS and must use the engine subtitles, thumbnail and Shorts');
+      agent.aiVideoGenerator = fakeGenerator('slideshow');
+      const fellBack = production();
+      await agent.assembleVideo(fellBack);
+      expect(fellBack.assets.finalVideo.simulated && /no narration/.test(fellBack.assets.finalVideo.blockedReason), 'A silent slideshow fallback must be marked simulated');
+
+      const guide = VIDEO_PROVIDER_GUIDE['history-remotion'];
+      expect(guide?.label && guide.local, 'The walkthrough must offer history-remotion as a local provider');
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key]; else process.env[key] = value;
+      }
+      await fs.rm(finalPath, { force: true });
+      await fs.rm(`${finalPath}.assembly.json`, { force: true });
+      await fs.rm(root, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
   async testVideoProviderLayer() {
     const fs = require('fs').promises;
     const os = require('os');
@@ -1611,6 +1851,179 @@ class SystemTest {
       await fs.rm(directory, { recursive: true, force: true });
     }
     this.logger.info('Shorts Repurposing Studio test completed successfully');
+  }
+
+  async testSourcedResearch() {
+    const { ResearchService, imageCredits } = require('./utils/research-service');
+    const { ClaimCheckService } = require('./utils/claim-check-service');
+    const { ScriptWriterAgent } = require('./agents/script-writer-agent');
+    const { SEOOptimizerAgent } = require('./agents/seo-optimizer-agent');
+    const { OperatorService } = require('./utils/operator-service');
+    const { YouTubeAutomationAgent } = require('./index');
+    const expect = (condition, message) => { if (!condition) throw new Error(message); };
+
+    // Research: Wikipedia sources keep URL and excerpt; Commons keeps only commercial-reuse licences.
+    const meta = (license, shortName, artist = 'Jane Doe') => ({
+      License: { value: license }, LicenseShortName: { value: shortName }, Artist: { value: `<a href="x">${artist}</a>` },
+      LicenseUrl: { value: license.startsWith('cc-by') ? 'https://creativecommons.org/licenses/by-sa/4.0' : undefined }
+    });
+    const image = (title, extmetadata, mime = 'image/jpeg') => ({ title, imageinfo: [{ mime, descriptionurl: `https://commons.wikimedia.org/wiki/${title}`, url: 'https://upload.wikimedia.org/x.jpg', extmetadata }] });
+    const requests = [];
+    const http = {
+      get: async (url, options) => {
+        requests.push({ url, options });
+        if (url.includes('en.wikipedia.org') && options.params.titles) {
+          return { data: { query: { pages: [{ title: options.params.titles, extract: `Full article: ${options.params.titles}` }] } } };
+        }
+        if (url.includes('en.wikipedia.org')) {
+          return { data: { query: { pages: [
+            { index: 2, title: 'Pompeii', fullurl: 'https://en.wikipedia.org/wiki/Pompeii', extract: 'Pompeii was buried in 79 AD.' },
+            { index: 1, title: 'Eruption of Mount Vesuvius in 79 AD', fullurl: 'https://en.wikipedia.org/wiki/Eruption_of_Mount_Vesuvius_in_79_AD', extract: 'Vesuvius erupted in 79 AD.' },
+            { index: 3, title: 'No extract', fullurl: 'https://en.wikipedia.org/wiki/Empty' }
+          ] } } };
+        }
+        return { data: { query: { pages: [
+          image('File:Free.jpg', meta('cc-by-sa-4.0', 'CC BY-SA 4.0')),
+          image('File:Old.jpg', meta('pd', 'Public domain')),
+          image('File:NonCommercial.jpg', meta('cc-by-nc-sa-4.0', 'CC BY-NC-SA 4.0')),
+          image('File:NoDerivs.jpg', meta('cc-by-nd-4.0', 'CC BY-ND 4.0')),
+          image('File:Unknown.jpg', meta('', 'All rights reserved')),
+          image('File:Diagram.svg', meta('cc0', 'CC0'), 'image/svg+xml')
+        ] } } };
+      }
+    };
+    const research = await new ResearchService({ http }).gather('Pompeii 79 AD');
+    expect(research.sources.length === 2 && research.sources[0].url.endsWith('79_AD') && research.sources[0].excerpt === 'Vesuvius erupted in 79 AD.', 'Wikipedia sources must keep search order, URL and excerpt');
+    expect(research.sources[0].text === 'Full article: Eruption of Mount Vesuvius in 79 AD', 'Each source must carry its full article text for the claim check');
+    const { onTopic } = require('./utils/research-service');
+    expect(!onTopic('The Great Fire of London in 1666', 'The Second Great Fire of London in December 1940 was caused by an air raid. It was worse than the Great Fire of London in 1666.')
+      && onTopic('The Great Fire of London in 1666', 'This is a list of buildings that survived the Great Fire of London in 1666.')
+      && onTopic('Pompeii', 'Anything.'), 'A later hit about another year must be dropped when the topic names a year');
+    expect(research.sources[0].passages === 'Full article: Eruption of Mount Vesuvius in 79 AD' && !research.sources[1].passages, 'Only the main article carries story passages for the script prompt');
+    const { storyPassages } = require('./utils/research-service');
+    const article = 'Lead one. Lead two.\n\n== Sunday ==\nThe fire started at St. Paul\'s gate. More detail.\n\n== Monday ==\nIt spread west. Detail.\n\n== References ==\nSmith 1999.';
+    expect(storyPassages(article) === "Lead one.\n## Sunday\nThe fire started at St. Paul's gate.\n## Monday\nIt spread west.", 'Story passages keep headings and first sentences and stop at References');
+    expect(storyPassages(Array.from({ length: 40 }, (_, i) => `Paragraph ${i} says something long enough to count.`).join('\n'), 600).split('\n').length < 40, 'Passages over budget must keep every k-th paragraph');
+    expect(research.images.map(item => item.title).join() === 'File:Free.jpg,File:Old.jpg', 'Commons must drop NC, ND, unknown and non-raster files');
+    expect(research.images[0].attribution === '"Free" by Jane Doe, CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0), via Wikimedia Commons: https://commons.wikimedia.org/wiki/File:Free.jpg', 'CC BY-SA attribution must name author, licence and page');
+    expect(/public domain/.test(research.images[1].attribution), 'Public domain files must say so');
+    expect(requests.every(request => /YouTubeAutomationAgent\//.test(request.options.headers['User-Agent'])), 'Wikimedia requests must send the generic User-Agent');
+    const offline = await new ResearchService({ http: { get: async () => { throw new Error('ENOTFOUND'); } } }).gather('Pompeii');
+    expect(offline.sources.length === 0 && offline.errors.length === 2, 'Network failures must not stop generation and must be recorded');
+    expect(imageCredits(research.images).startsWith('IMAGE CREDITS:\n• "Free" by Jane Doe'), 'imageCredits must list every attribution');
+
+    // Description: credits are appended once and never truncated.
+    const seo = new SEOOptimizerAgent({ saveSEOData: async () => {} }, {});
+    seo.generateSEOWithAI = async () => ({ title: 'Pompeii', description: 'x'.repeat(6000), tags: ['a', 'b', 'c'] });
+    const seoData = await seo.optimize({ title: 'Pompeii', mainContent: { sections: [] } }, { topic: 'Pompeii', keywords: ['pompeii'], contentType: 'Explainer', researchImages: research.images });
+    expect(seoData.description.length <= 5000 && seoData.description.endsWith(research.images[1].attribution), 'The description must end with the full image credits within 5000 characters');
+
+    // Script prompt: editorial rules and sourced excerpts; unsourced claims and foreign URLs are dropped.
+    const writer = new ScriptWriterAgent({ saveScript: async () => {} }, {});
+    let prompt = '';
+    writer.aiTextService = {
+      providerName: 'stub', isAvailable: () => true,
+      generateText: async text => {
+        prompt = prompt || text;
+        return JSON.stringify({
+          title: 'Pompeii', hook: 'In 79 AD Vesuvius erupted.', cta: 'Subscribe',
+          sections: [{ title: 'The eruption', content: ['Vesuvius erupted in 79 AD.'], sourceUrls: [research.sources[0].url, 'https://made-up.example/x'] }],
+          claims: [
+            { text: 'Vesuvius erupted in 79 AD.', sourceUrls: [research.sources[0].url] },
+            { text: 'The ash cloud was 1000 km tall.', sourceUrls: [] }
+          ]
+        });
+      }
+    };
+    const script = await writer.generateScriptWithAI({ topic: 'Pompeii', contentType: 'Explainer', keywords: [], researchSources: research.sources }, writer.templates.explainer);
+    expect(/no graphic depictions of death or injury/i.test(prompt) && /Label theories and debated interpretations/.test(prompt), 'The script prompt must carry the editorial rules');
+    expect(prompt.includes(`[${research.sources[0].url}]`) && prompt.includes('Vesuvius erupted in 79 AD.'), 'The script prompt must carry source URLs and excerpts');
+    expect(prompt.includes('Full article: Eruption of Mount Vesuvius in 79 AD') && /Add no detail they do not state/.test(prompt), 'The script prompt must carry the main article passages and forbid details from memory');
+    const { sentencesOf } = require('./utils/claim-check-service');
+    expect(sentencesOf("St. Paul's Cathedral was destroyed. Dr. Smith wrote it.").length === 2, '"St." and "Dr." must not end a sentence');
+    expect(script.claims.length === 1 && script.claims[0].text === 'Vesuvius erupted in 79 AD.', 'Claims without a supplied source must be dropped');
+    expect(JSON.stringify(script.mainContent.sections[0].sourceUrls) === JSON.stringify([research.sources[0].url]), 'Section sources must be limited to research URLs');
+
+    // Claim check: failed, passed, and fail-closed when Ollama is down or replies badly.
+    // The cases from the Oracle server run: a true claim that was wrongly flagged, and "lava" that was missed.
+    // The 7B model copied narration back as its "quote" on the server, so code now finds the passage.
+    const vesuvius = [{ url: 'https://en.wikipedia.org/wiki/Vesuvius', title: 'Vesuvius',
+      excerpt: 'In 79 AD, Mount Vesuvius erupted.',
+      text: 'In 79 AD, Mount Vesuvius erupted, sending a cloud of tephra to a height of 33 km (21 mi), ejecting rock and ash at 1.5 million tons per second. Pompeii was buried under metres of ash and pumice. The remains of about 1,500 people have been found.' }];
+    const narration = [
+      { label: 'Eruption', scriptText: 'Vesuvius sent ash to a height of 33 km at 1.5 million tons per second. Pompeii was buried under ash and lava. Subscribe for more! The cloud reached 40 km. Herculaneum was spared. This will surely happen again soon. The remains of about 1,500 people have been found.' },
+      { label: 'Call to action', scriptText: 'Like this video. Share it with a friend.' }
+    ];
+    const grounding = { sentences: [
+      { id: 1, factual: true, supported: true, missing: '', rule: '' },
+      { id: 2, factual: true, supported: false, missing: 'lava', rule: '' },
+      { id: 3, factual: false, supported: false, missing: '', rule: '' },
+      { id: 4, factual: true, supported: true, missing: '', rule: '' },
+      { id: 5, factual: true, supported: true, missing: '', rule: '' },
+      { id: 6, factual: false, supported: false, missing: '', rule: 'No predictions about the future.' },
+      { id: 7, factual: true, supported: true, missing: '', rule: '' }
+    ] };
+    const checker = (...replies) => {
+      const prompts = [];
+      const service = new ClaimCheckService({}, { textService: {
+        model: 'qwen2.5:7b',
+        checkOllama: async () => ({ ok: replies[0] !== 'down', message: 'Ollama server did not respond' }),
+        generateText: async (text, options) => { prompts.push({ text, json: options.json }); return replies.shift(); }
+      } });
+      service.prompts = prompts;
+      return service;
+    };
+    const run = checker(JSON.stringify(grounding));
+    const failed = await run.check({ scenes: narration, sources: vesuvius });
+    const reasons = Object.fromEntries(failed.unsupported.map(item => [item.claim, item.reason]));
+    expect(failed.status === 'failed' && failed.checkedSentences === 7 && run.prompts.length === 1 && run.prompts[0].json === true, 'The check must cover every narrated sentence (not the call to action) in one JSON-mode call');
+    expect(run.prompts[0].text.includes('2. Pompeii was buried under ash and lava.') && !run.prompts[0].text.includes('tephra'), 'The model gets the sentences only; code does the source matching');
+    expect(!reasons['Vesuvius sent ash to a height of 33 km at 1.5 million tons per second.'], 'A sentence backed by a passage with its numbers must not be flagged');
+    expect(!reasons['The remains of about 1,500 people have been found.'], 'A sentence whose words and numbers are in one passage (from the full article text) must pass');
+    expect(/Words not in the closest source passage: lava/.test(reasons['Pompeii was buried under ash and lava.']), 'A detail missing from the passage (lava) must be flagged');
+    expect(/Numbers not in the source passage: 40/.test(reasons['The cloud reached 40 km.']), 'A number missing from the passage must be flagged');
+    expect(/No research source states this/.test(reasons['Herculaneum was spared.']), 'A sentence no source passage matches must be flagged');
+    expect(/editorial rule/.test(reasons['This will surely happen again soon.']) && !reasons['Subscribe for more!'], 'Rule breaks are flagged; non-factual sentences are not');
+    const many = checker(JSON.stringify({ sentences: [] }), JSON.stringify({ sentences: [] }));
+    const skipped = await many.check({ scenes: [{ label: 'Long', scriptText: 'Herculaneum was spared. '.repeat(9) }], sources: vesuvius });
+    expect(many.prompts.length === 2 && skipped.unsupported.length === 1, 'Nine sentences must go in two batches, and unanswered ones are still checked against the sources');
+
+    // Waivers: a note is required, every flag must be cleared, and waivers survive a re-run of unchanged text.
+    const lava = failed.unsupported.find(item => /lava/.test(item.claim));
+    let shortNote = null;
+    try { ClaimCheckService.waive(failed, lava.id, 'ok'); } catch (error) { shortNote = error; }
+    expect(shortNote?.status === 400, 'A waiver without a real note must be refused');
+    let waived = ClaimCheckService.waive(failed, lava.id, 'Checked Pliny and the Pompeii article: pyroclastic flows, no lava; narration to be fixed');
+    expect(waived.status === 'failed' && /\(1 waived\)/.test(waived.message), 'One waiver must not clear the other flags');
+    for (const item of waived.unsupported) waived = ClaimCheckService.waive(waived, item.id, 'Verified by hand against the cited source');
+    expect(waived.status === 'passed' && /waived by a reviewer/.test(waived.message), 'Waiving every flag must pass the check');
+    const rerun = await checker(JSON.stringify(grounding)).check({ scenes: narration, sources: vesuvius, previous: waived });
+    expect(rerun.status === 'passed' && rerun.waivers.length === waived.waivers.length, 'Waivers must carry over for unchanged sentences');
+    const edited = await checker(JSON.stringify(grounding)).check({ scenes: [{ label: 'Eruption', scriptText: narration[0].scriptText.replace('lava', 'mud') }], sources: vesuvius, previous: waived });
+    expect(edited.status === 'failed', 'Changed narration must be checked again, not inherit a waiver');
+
+    // Fail closed.
+    expect((await checker('down').check({ script, sources: [] })).status === 'error', 'An unreachable Ollama must fail closed');
+    expect((await checker('not json').check({ script, sources: [] })).status === 'error', 'An unparseable reply must fail closed');
+    expect((await checker('{"unsupported": []}').check({ script, sources: [] })).status === 'error', 'A reply without the sentence list must fail closed');
+
+    // Approval and quality checks are blocked until the claim check passes.
+    const operator = new OperatorService({ getRow: async () => ({ count: 1 }) });
+    const quality = await operator.runQualityChecks({ script: { claimCheck: failed }, assets: {} });
+    expect(quality.checks.some(check => check.id === 'claim_check' && !check.passed && check.blocking), 'A failed claim check must be a blocking quality failure');
+    const engineVideo = (actualProvider) => ({ script: {}, assets: { audio: { status: 'unavailable' }, finalVideo: { path: path.join(process.cwd(), 'package.json'), provider: { actualProvider } } } });
+    const voiced = await operator.runQualityChecks(engineVideo('history-remotion'));
+    const silent = await operator.runQualityChecks(engineVideo('slideshow'));
+    expect(voiced.checks.find(check => check.id === 'narration').passed && !silent.checks.find(check => check.id === 'narration').passed, 'A history-remotion video carries its own narration; a slideshow without audio does not');
+    const agent = new YouTubeAutomationAgent();
+    agent.db = { getProductionBundle: async () => ({ id: 'p1', script: { claimCheck: failed }, editorData: {}, seo: {}, strategy: {}, assets: {} }) };
+    let blocked = null;
+    try {
+      await agent.approveContent('p1', { factChecked: true, rightsConfirmed: true });
+    } catch (error) {
+      blocked = error;
+    }
+    expect(blocked?.status === 409 && /claim check/.test(blocked.message), 'Approval must be blocked while the claim check has unsupported claims');
   }
 
   async testProvenanceDesk() {
@@ -2248,6 +2661,8 @@ class SystemTest {
       notify: async () => {}
     };
     pipeline.preparePackagingExperiment = async () => null;
+    pipeline.research = { gather: async () => ({ sources: [], images: [], errors: [] }) };
+    pipeline.claimCheck = { check: async () => ({ status: 'passed', unsupported: [], message: 'ok' }) };
     pipeline.agents = {
       strategy: { generateContentStrategy: async () => ({ topic: 'Null context', angle: 'Original angle' }) },
       scriptWriter: { generateScript: async strategy => ({ title: strategy.topic, fullScript: 'Complete script.' }) },
@@ -2707,6 +3122,178 @@ class SystemTest {
     }
 
     this.logger.info('Credential validation test completed successfully');
+  }
+
+  async testOllamaProvider() {
+    const { AITextService, PROVIDERS } = require('./utils/ai-text-service');
+    const { YouTubeAutomationAgent } = require('./index');
+
+    const envKeys = [...Object.values(PROVIDERS).map(p => p.envKey), 'GEMINI_API_KEY', 'AI_MODEL', 'OPENAI_MODEL', 'OLLAMA_BASE_URL', 'OLLAMA_TIMEOUT_MS'];
+    const savedEnv = {};
+    for (const key of envKeys) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+    const originalFetch = global.fetch;
+    const originalGenerateText = AITextService.prototype.generateText;
+    const fetchCalls = [];
+    const mockTags = (models) => {
+      global.fetch = async (url) => {
+        fetchCalls.push(String(url));
+        return { ok: true, status: 200, json: async () => ({ models: models.map(name => ({ name, model: name })) }) };
+      };
+    };
+
+    try {
+      // Existing behaviour is unchanged when Ollama is not configured.
+      process.env.OPENAI_API_KEY = 'sk-test';
+      if (new AITextService({}).providerName !== 'OpenAI') {
+        throw new Error('OPENAI_API_KEY no longer selects OpenAI without OLLAMA_MODEL');
+      }
+
+      // OLLAMA_MODEL opts in, wins over cloud env keys, and needs no API key.
+      process.env.OLLAMA_MODEL = 'qwen2.5:7b';
+      const fromEnv = new AITextService({});
+      if (!fromEnv.isOllama || fromEnv.model !== 'qwen2.5:7b' || fromEnv.baseURL !== 'http://127.0.0.1:11434/v1') {
+        throw new Error('OLLAMA_MODEL did not select Ollama with the default base URL');
+      }
+      if (fromEnv.client.timeout < 10 * 60 * 1000 || fromEnv.client.maxRetries !== 0) {
+        throw new Error('Ollama must default to a >=10 minute timeout without SDK retries');
+      }
+      process.env.OLLAMA_TIMEOUT_MS = '1234';
+      process.env.OLLAMA_BASE_URL = 'http://ollama.local:9999/v1/';
+      const tuned = new AITextService({});
+      if (tuned.client.timeout !== 1234 || tuned.baseURL !== 'http://ollama.local:9999/v1') {
+        throw new Error('OLLAMA_TIMEOUT_MS / OLLAMA_BASE_URL were not applied');
+      }
+      delete process.env.OPENAI_API_KEY;
+      delete process.env.OLLAMA_MODEL;
+      delete process.env.OLLAMA_TIMEOUT_MS;
+      delete process.env.OLLAMA_BASE_URL;
+
+      // Credentials saved by the walkthrough/setup carry no API key.
+      const credentials = { youtube: { client_id: 'x' }, aiProvider: { provider: 'ollama', baseURL: 'http://10.0.0.5:11434/v1', model: 'qwen2.5:7b' } };
+      const manager = new CredentialManager();
+      manager.credentials = credentials;
+      if (manager.getMissingCredentials().length !== 0) {
+        throw new Error('A keyless Ollama configuration was reported as missing an AI provider');
+      }
+      const service = new AITextService(credentials);
+      if (!service.isOllama || service.baseURL !== 'http://10.0.0.5:11434/v1' || service.providerName !== PROVIDERS.ollama.name) {
+        throw new Error('credentials.aiProvider ollama did not initialize the local provider');
+      }
+
+      // Plain text: no JSON format and one request.
+      const calls = [];
+      service.client.chat.completions.create = async (params) => {
+        calls.push(params);
+        return { choices: [{ message: { content: 'plain words' } }] };
+      };
+      if (await service.generateText('hi', { maxTokens: 64 }) !== 'plain words' || calls.length !== 1 || calls[0].response_format || calls[0].max_tokens !== 64) {
+        throw new Error('Plain Ollama generation sent an unexpected request');
+      }
+
+      // Replies are streamed (Node's fetch drops a request after 5 minutes without response headers).
+      calls.length = 0;
+      service.client.chat.completions.create = async (params) => {
+        calls.push(params);
+        return (async function* chunks() {
+          for (const piece of ['{"ti', 'tle":', '"streamed"}']) yield { choices: [{ delta: { content: piece } }] };
+        })();
+      };
+      if (await service.generateText('json please', { json: true }) !== '{"title":"streamed"}' || calls[0].stream !== true) {
+        throw new Error('Ollama replies must be requested as a stream and joined');
+      }
+
+      // JSON: Ollama's JSON mode is requested and valid output returns at once.
+      calls.length = 0;
+      service.client.chat.completions.create = async (params) => {
+        calls.push(params);
+        return { choices: [{ message: { content: '{"title":"ok"}' } }] };
+      };
+      if (await service.generateText('json please', { json: true }) !== '{"title":"ok"}' || calls.length !== 1 || calls[0].response_format?.type !== 'json_object') {
+        throw new Error('Ollama JSON generation did not request JSON mode');
+      }
+
+      // Invalid JSON is retried once with a stricter system prompt.
+      calls.length = 0;
+      service.client.chat.completions.create = async (params) => {
+        calls.push(params);
+        return { choices: [{ message: { content: calls.length === 1 ? 'Sure! {"title": broken' : '{"title":"fixed"}' } }] };
+      };
+      const fixed = await service.generateText('json please', { json: true, temperature: 0.7 });
+      if (fixed !== '{"title":"fixed"}' || calls.length !== 2 || calls[1].messages[0].role !== 'system' || calls[1].temperature > 0.2) {
+        throw new Error('Invalid Ollama JSON was not retried once with a stricter prompt');
+      }
+
+      // Two invalid replies surface a clear error instead of looping.
+      calls.length = 0;
+      service.client.chat.completions.create = async (params) => {
+        calls.push(params);
+        return { choices: [{ message: { content: 'not json' } }] };
+      };
+      let jsonError = '';
+      try { await service.generateText('json please', { json: true }); } catch (error) { jsonError = error.message; }
+      if (calls.length !== 2 || !/invalid JSON twice/.test(jsonError)) {
+        throw new Error('Repeated invalid Ollama JSON must fail after exactly one retry');
+      }
+
+      // Configured = server answers GET /api/tags and lists the model.
+      mockTags(['qwen2.5:7b', 'llama3:latest']);
+      const up = await service.checkOllama();
+      if (!up.ok || fetchCalls[fetchCalls.length - 1] !== 'http://10.0.0.5:11434/api/tags') {
+        throw new Error('checkOllama did not query /api/tags at the server root');
+      }
+      const untagged = new AITextService({ aiProvider: { provider: 'ollama', model: 'llama3' } });
+      if (!(await untagged.checkOllama()).ok) {
+        throw new Error('checkOllama must match an untagged model name against :latest');
+      }
+      mockTags(['llama3:latest']);
+      const missing = await service.checkOllama();
+      if (missing.ok || !/ollama pull qwen2\.5:7b/.test(missing.message)) {
+        throw new Error('A missing Ollama model must fail with a pull hint');
+      }
+      global.fetch = async () => { throw new Error('connect ECONNREFUSED'); };
+      const down = await service.checkOllama();
+      if (down.ok || !/did not respond/.test(down.message)) {
+        throw new Error('An unreachable Ollama server must not count as configured');
+      }
+
+      // Readiness uses the tags check instead of a slow live CPU generation.
+      AITextService.prototype.generateText = async () => { throw new Error('readiness must not generate with Ollama'); };
+      mockTags(['qwen2.5:7b']);
+      const readiness = new ProductionReadinessService({}, { credentials });
+      const probe = await readiness.probeText();
+      if (!/qwen2\.5:7b/.test(probe.message)) throw new Error('Ollama readiness probe did not report the model');
+      mockTags([]);
+      let probeFailed = false;
+      try { await readiness.probeText(); } catch (_error) { probeFailed = true; }
+      if (!probeFailed) throw new Error('Ollama readiness must fail when the model is not installed');
+
+      // Startup capability check reflects the live server state.
+      const agent = new YouTubeAutomationAgent();
+      agent.credentials = manager;
+      mockTags(['qwen2.5:7b']);
+      if (!(await agent.logCapabilitySummary()).hasText) {
+        throw new Error('Capability check did not recognise a running Ollama server');
+      }
+      mockTags([]);
+      if ((await agent.logCapabilitySummary()).hasText) {
+        throw new Error('Capability check counted Ollama without the model installed');
+      }
+    } finally {
+      global.fetch = originalFetch;
+      AITextService.prototype.generateText = originalGenerateText;
+      for (const key of envKeys) {
+        if (savedEnv[key] === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = savedEnv[key];
+        }
+      }
+    }
+
+    this.logger.info('Ollama provider test completed successfully');
   }
 
   async testAITextServiceTokenParams() {

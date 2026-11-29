@@ -251,7 +251,7 @@ Comments: ${JSON.stringify(payload)}`;
       try {
         const response = await this.aiTextService.generateText(
           this.buildAnalysisPrompt(comments),
-          { maxTokens: 3000, temperature: 0.2 }
+          { maxTokens: 3000, temperature: 0.2, json: true }
         );
         const parsed = this.parseAIJsonResponse(response);
         if (!parsed) throw new Error('The analysis response was not valid JSON');

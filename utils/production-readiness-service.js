@@ -138,6 +138,12 @@ class ProductionReadinessService {
     if (this.probes.text) return this.probes.text();
     const service = new AITextService(this.credentialManager.credentials || {});
     if (!service.isAvailable()) throw new Error('No AI text provider is configured');
+    if (service.isOllama) {
+      // A live CPU generation can take minutes; server + installed model is the readiness bar.
+      const status = await service.checkOllama();
+      if (!status.ok) throw new Error(status.message);
+      return { message: status.message, details: { provider: service.providerName, model: service.model } };
+    }
     // Thinking models use ~100 output tokens on thoughts even for a one-word
     // reply, so the budget must leave room beyond the answer itself.
     const response = await service.generateText('Reply with exactly READY.', { maxTokens: 256, temperature: 0 });
@@ -162,6 +168,12 @@ class ProductionReadinessService {
 
   async probeNarration(tempDir) {
     if (this.probes.narration) return this.probes.narration({ tempDir });
+    const fullVideo = await new MediaGenerationService(this.db, this.credentialManager.credentials || {}).fullVideoProvider();
+    if (fullVideo) {
+      const status = await fullVideo.checkReadiness();
+      if (!status.ok) throw new Error(status.message);
+      return { message: 'history-remotion voices the narration itself (Kokoro inside history-video-engine).', details: { provider: fullVideo.id } };
+    }
     const generator = new AIVideoGenerator(this.credentialManager.credentials || {});
     const outputPath = path.join(tempDir, 'readiness-narration.mp3');
     const resultPath = await generator.generateTTSAudio('Production readiness audio check.', outputPath);
@@ -176,6 +188,13 @@ class ProductionReadinessService {
     const service = new MediaGenerationService(this.db, this.credentialManager.credentials || {});
     const settings = await service.settings();
     const requested = settings.provider;
+    const fullVideo = await service.fullVideoProvider();
+    if (fullVideo) {
+      // Local renderer: checking the engine and Ollama is free, so no paid-probe opt-in applies.
+      const status = await fullVideo.checkReadiness();
+      if (!status.ok) throw new Error(status.message);
+      return { message: status.message, details: { provider: fullVideo.id, enginePath: fullVideo.enginePath } };
+    }
     const configured = requested === 'auto' ? service.registry.select('auto', settings.order) : service.registry.get(requested);
     if (!configured || !configured.isAvailable()) {
       if (requested === 'slideshow') {
@@ -280,9 +299,9 @@ class ProductionReadinessService {
 
   remediationFor(id) {
     const messages = {
-      text_provider: 'Run npm run walkthrough, verify the selected model, and confirm provider credits or quota.',
+      text_provider: 'Run npm run walkthrough, verify the selected model, and confirm provider credits or quota. For Ollama, start the server and pull the model.',
       image_provider: 'Verify paid image access or rely on the built-in gradient visual fallback.',
-      video_provider: 'Configure the selected provider credentials, choose local slideshow, or rerun with the paid video probe enabled.',
+      video_provider: 'Configure the selected provider credentials, choose local slideshow, or rerun with the paid video probe enabled. For history-remotion, set HISTORY_ENGINE_PATH, run npm run setup in history-video-engine, and start Ollama.',
       voice_narration: 'Configure OpenAI, Gemini TTS, ElevenLabs with a voice ID, or Azure Speech, then rerun.',
       video_assembly: 'Run npm install to restore ffmpeg-static, or configure FFMPEG_PATH to a working binary.',
       youtube_access: 'Reconnect YouTube in npm run walkthrough and ensure the Google account owns a channel.',

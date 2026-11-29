@@ -430,6 +430,8 @@ class VideoProviderRegistry {
       ['google_omni', injected.google_omni || new GoogleOmniProvider(credentials, options.google_omni)],
       ['kling', injected.kling || new KlingProvider(credentials, options.kling)],
       ['wan', injected.wan || new WanProvider(credentials, options.wan)],
+      // Lazy require: history-remotion-provider extends VideoProvider from this module.
+      ['history-remotion', injected['history-remotion'] || new (require('./history-remotion-provider').HistoryRemotionProvider)(credentials, options['history-remotion'])],
       ['slideshow', injected.slideshow || new SlideshowProvider()]
     ]);
   }
@@ -444,6 +446,8 @@ class VideoProviderRegistry {
     }
     for (const id of order) {
       const provider = this.get(id);
+      // Full-video providers replace the whole render, so automatic clip routing never picks them.
+      if (provider?.capabilities.fullVideo) continue;
       if (provider?.isAvailable() && provider.supports(request)) return provider;
     }
     return this.get('slideshow');

@@ -35,6 +35,22 @@ class MediaGenerationService {
 
   listProviders() { return this.registry.list(); }
 
+  // A full-video provider (history-remotion) renders the whole video itself.
+  async fullVideoProvider() {
+    const settings = await this.settings();
+    const provider = this.registry.get(settings.provider);
+    return provider?.capabilities.fullVideo ? provider : null;
+  }
+
+  // Returns null when the selected provider is a clip provider. Throws (so the caller can fall back
+  // to the slideshow and log why) when the full-video provider is unavailable or its render fails.
+  async renderFullVideo({ productionId, script, outputDir }) {
+    const provider = await this.fullVideoProvider();
+    if (!provider) return null;
+    if (!provider.isAvailable()) throw new Error(provider.unavailableReason());
+    return { provider, artifacts: await provider.render({ productionId, script, outputDir }) };
+  }
+
   buildScenePlan(script = {}, visualAssets = [], settings = {}) {
     const prompts = [];
     if (script.hook?.text || script.title) {
@@ -76,7 +92,7 @@ class MediaGenerationService {
     };
     const provider = this.registry.select(settings.provider, settings.order, routingRequest);
     const providerInfo = provider.describe();
-    if (provider.id === 'slideshow' || settings.mode === 'slideshow' || settings.maxGeneratedSeconds === 0) {
+    if (provider.id === 'slideshow' || provider.capabilities.fullVideo || settings.mode === 'slideshow' || settings.maxGeneratedSeconds === 0) {
       return { clips: [], requestedProvider: settings.provider, actualProvider: 'slideshow', model: 'local-ffmpeg', settings };
     }
 
