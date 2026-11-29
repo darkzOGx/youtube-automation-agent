@@ -32,6 +32,7 @@ class SystemTest {
       { name: 'Scene-Aware Retention Studio', test: () => this.testSceneAwareRetentionStudio() },
       { name: 'Production Readiness Gate', test: () => this.testProductionReadinessGate() },
       { name: 'Durable Multi-Provider Video Generation', test: () => this.testVideoProviderLayer() },
+      { name: 'History Remotion Video Provider', test: () => this.testHistoryRemotionProvider() },
       { name: 'Scene Repair Studio', test: () => this.testSceneRepairStudio() },
       { name: 'Narration Reliability and Recovery', test: () => this.testNarrationReliability() },
       { name: 'Shorts Repurposing Studio', test: () => this.testShortsRepurposingStudio() },
@@ -1033,6 +1034,153 @@ class SystemTest {
       await fs.rm(directory, { recursive: true, force: true });
     }
     this.logger.info('Production readiness gate test completed successfully');
+  }
+
+  async testHistoryRemotionProvider() {
+    const fs = require('fs').promises;
+    const os = require('os');
+    const { HistoryRemotionProvider } = require('./utils/history-remotion-provider');
+    const { VideoProviderRegistry } = require('./utils/video-providers');
+    const { AIVideoGenerator } = require('./utils/ai-video-generator');
+    const { ProductionManagementAgent } = require('./agents/production-management-agent');
+    const { VIDEO_PROVIDER_GUIDE } = require('./walkthrough');
+
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-history-engine-'));
+    const engine = path.join(root, 'history-video-engine');
+    const saved = { HISTORY_ENGINE_PATH: process.env.HISTORY_ENGINE_PATH, MOCK_ENGINE_MODE: process.env.MOCK_ENGINE_MODE };
+    const finalPath = path.join(__dirname, 'data', 'videos', 'prod_historytest_final.mp4');
+    const expect = (condition, message) => { if (!condition) throw new Error(message); };
+    const rejects = async (promise, pattern, message) => {
+      try { await promise; } catch (error) {
+        expect(pattern.test(error.message), `${message} (got: ${error.message})`);
+        return;
+      }
+      throw new Error(message);
+    };
+
+    try {
+      // Default path is the sibling folder; a missing engine is unavailable and never auto-selected.
+      delete process.env.HISTORY_ENGINE_PATH;
+      const defaulted = new HistoryRemotionProvider({});
+      expect(defaulted.enginePath === path.resolve(__dirname, '..', 'history-video-engine'), 'HISTORY_ENGINE_PATH must default to ../history-video-engine');
+      process.env.HISTORY_ENGINE_PATH = path.join(root, 'missing');
+      const missing = new HistoryRemotionProvider({});
+      expect(!missing.isAvailable() && /not found/.test(missing.unavailableReason()), 'A missing engine must be unavailable with a clear reason');
+      const registry = new VideoProviderRegistry({}, { providers: { 'history-remotion': missing } });
+      expect(registry.select('history-remotion').id === 'slideshow', 'An unavailable history-remotion must route to the slideshow');
+      expect(registry.select('auto').id !== 'history-remotion', 'Automatic clip routing must never pick a full-video provider');
+
+      // Mock engine: a real Node CLI and a duck-typed schema module.
+      await fs.mkdir(path.join(engine, 'scripts'), { recursive: true });
+      await fs.mkdir(path.join(engine, 'src', 'episode'), { recursive: true });
+      await fs.writeFile(path.join(engine, 'src', 'episode', 'schema.mjs'), [
+        'export const episodeJsonSchema = { type: "object", required: ["title", "chapters"] };',
+        'export const episodeSchema = { safeParse(v) {',
+        '  return v && typeof v.title === "string" && Array.isArray(v.chapters)',
+        '    ? { success: true, data: v }',
+        '    : { success: false, error: { issues: [{ path: ["chapters"], message: "Required" }] } };',
+        '} };'
+      ].join('\n'));
+      await fs.writeFile(path.join(engine, 'scripts', 'render.mjs'), [
+        'import fs from "node:fs"; import path from "node:path";',
+        'const args = process.argv.slice(2); const get = flag => args[args.indexOf(flag) + 1];',
+        'const out = get("--out"); const mode = process.env.MOCK_ENGINE_MODE;',
+        'if (mode === "fail") { console.error("render exploded"); process.exit(3); }',
+        'if (mode === "hang") { setInterval(() => {}, 1000); } else {',
+        '  JSON.parse(fs.readFileSync(get("--episode"), "utf8"));',
+        '  for (const f of ["video.mp4", "thumb.png", "captions.srt", "short-1.mp4"]) fs.writeFileSync(path.join(out, f), "x");',
+        '  const manifest = mode === "escape" ? { video: "../../outside.mp4" } : { video: "video.mp4", thumbnail: "thumb.png", subtitles: "captions.srt", shorts: ["short-1.mp4"] };',
+        '  fs.writeFileSync(path.join(out, "manifest.json"), JSON.stringify(manifest));',
+        '}'
+      ].join('\n'));
+
+      const prompts = [];
+      let jsonOption = null;
+      const replies = [];
+      const textService = {
+        generateText: async (prompt, options) => { prompts.push(prompt); jsonOption = options.json; return replies.shift(); },
+        checkOllama: async () => ({ ok: true, message: 'Ollama is running' })
+      };
+      const provider = new HistoryRemotionProvider({}, { enginePath: engine, textService, timeoutMs: 1500 });
+      expect(provider.isAvailable(), 'The mock engine must be available');
+      expect((await provider.checkReadiness()).ok, 'checkReadiness must pass with engine, schema and Ollama present');
+      const script = { title: 'Pompeii', hook: { text: 'Vesuvius erupted in 79 AD. https://en.wikipedia.org/wiki/Pompeii' } };
+
+      // Invalid first answer: one stricter retry that lists the zod issues, then success.
+      replies.push(JSON.stringify({ title: 'Pompeii' }), JSON.stringify({ title: 'Pompeii', chapters: [] }));
+      const episode = await provider.buildEpisode(script);
+      expect(episode.chapters && prompts.length === 2 && jsonOption === true, 'buildEpisode must use JSON mode and retry once');
+      expect(/chapters: Required/.test(prompts[1]) && /https:\/\/en\.wikipedia\.org\/wiki\/Pompeii/.test(prompts[0]), 'The retry must list issues and the prompt must carry source URLs');
+      replies.push('{}', '{}');
+      await rejects(provider.buildEpisode(script), /after a stricter retry/, 'Two invalid answers must fail');
+
+      // Full render through the mock CLI: manifest paths come back absolute.
+      const outputDir = path.join(root, 'videos');
+      replies.push(JSON.stringify({ title: 'Pompeii', chapters: [] }));
+      delete process.env.MOCK_ENGINE_MODE;
+      const result = await provider.render({ script, productionId: 'prod_1', outputDir });
+      expect(result.video === path.join(outputDir, 'history-remotion', 'prod_1', 'render', 'video.mp4'), 'render must return the manifest video path');
+      expect(result.thumbnail && result.subtitles && result.shorts.length === 1, 'render must return thumbnail, subtitles and Shorts');
+      expect(JSON.parse(await fs.readFile(result.episodePath, 'utf8')).title === 'Pompeii', 'episode.json must be written');
+
+      process.env.MOCK_ENGINE_MODE = 'fail';
+      replies.push(JSON.stringify({ title: 'Pompeii', chapters: [] }));
+      await rejects(provider.render({ script, productionId: 'prod_2', outputDir }), /exited with code 3: render exploded/, 'A failed CLI must report its exit code and stderr');
+      process.env.MOCK_ENGINE_MODE = 'escape';
+      replies.push(JSON.stringify({ title: 'Pompeii', chapters: [] }));
+      await rejects(provider.render({ script, productionId: 'prod_3', outputDir }), /outside/, 'manifest.json paths outside the output folder must be rejected');
+      process.env.MOCK_ENGINE_MODE = 'hang';
+      replies.push(JSON.stringify({ title: 'Pompeii', chapters: [] }));
+      await rejects(provider.render({ script, productionId: 'prod_4', outputDir }), /timed out after 1500 ms/, 'A hung render must stop at HISTORY_RENDER_TIMEOUT_MS');
+      delete process.env.MOCK_ENGINE_MODE;
+
+      // Render failure falls back to the slideshow and records why.
+      const generator = new AIVideoGenerator({}, {
+        mediaGeneration: {
+          fullVideoProvider: async () => provider,
+          renderFullVideo: async () => { throw new Error('engine broke'); }
+        }
+      });
+      generator.generateSlideshowVideo = async (_s, _v, _a, out) => out;
+      const fallbackPath = await generator.generateVideo({ title: 'x' }, [], null, path.join(root, 'fallback.mp4'), { productionId: 'prod_5' });
+      expect(fallbackPath.endsWith('fallback.mp4') && generator.lastVideoResult.actualProvider === 'slideshow', 'A failed render must fall back to the slideshow');
+      expect(generator.lastVideoResult.requestedProvider === 'history-remotion' && generator.lastVideoResult.fallbackReason === 'engine broke', 'The fallback must record the requested provider and reason');
+
+      // Production: engine artifacts replace captions/thumbnail; a silent slideshow fallback is never ready.
+      const agent = new ProductionManagementAgent(null, {});
+      const artifacts = { video: result.video, thumbnail: result.thumbnail, subtitles: result.subtitles, shorts: result.shorts, episodePath: result.episodePath, manifestPath: result.manifestPath };
+      const fakeGenerator = (actualProvider) => ({
+        isUsableAudioFile: async () => false,
+        videoProviderVoicesNarration: async () => true,
+        lastVideoResult: null,
+        async generateVideo(_s, _v, _a, out) {
+          await fs.mkdir(path.dirname(out), { recursive: true });
+          await fs.writeFile(out, 'mp4');
+          this.lastVideoResult = { actualProvider, artifacts, fallbackReason: actualProvider === 'slideshow' ? 'engine broke' : undefined };
+          return out;
+        }
+      });
+      const production = () => ({ id: 'prod_historytest', script: {}, estimatedDuration: 60, timeline: {}, assets: { audio: { path: 'x.info' }, video: {}, thumbnail: { path: 'old.png' }, captions: { path: 'old.srt' } } });
+      agent.aiVideoGenerator = fakeGenerator('history-remotion');
+      const rendered = production();
+      await agent.assembleVideo(rendered);
+      expect(!rendered.assets.finalVideo.simulated && rendered.assets.captions.path === result.subtitles && rendered.assets.thumbnail.path === result.thumbnail && rendered.assets.engineShorts.length === 1,
+        'A history-remotion video must not need TTS and must use the engine subtitles, thumbnail and Shorts');
+      agent.aiVideoGenerator = fakeGenerator('slideshow');
+      const fellBack = production();
+      await agent.assembleVideo(fellBack);
+      expect(fellBack.assets.finalVideo.simulated && /no narration/.test(fellBack.assets.finalVideo.blockedReason), 'A silent slideshow fallback must be marked simulated');
+
+      const guide = VIDEO_PROVIDER_GUIDE['history-remotion'];
+      expect(guide?.label && guide.local, 'The walkthrough must offer history-remotion as a local provider');
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key]; else process.env[key] = value;
+      }
+      await fs.rm(finalPath, { force: true });
+      await fs.rm(`${finalPath}.assembly.json`, { force: true });
+      await fs.rm(root, { recursive: true, force: true }).catch(() => {});
+    }
   }
 
   async testVideoProviderLayer() {

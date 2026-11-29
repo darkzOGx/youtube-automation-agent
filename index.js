@@ -192,11 +192,14 @@ class YouTubeAutomationAgent {
     }
     const hasGemini = Boolean(creds.gemini?.apiKey || process.env.GEMINI_API_KEY);
     const hasImages = Boolean(creds.openai?.apiKey || process.env.OPENAI_API_KEY || hasGemini);
+    const { MediaGenerationService } = require('./utils/media-generation-service');
+    const fullVideo = this.db ? await new MediaGenerationService(this.db, creds).fullVideoProvider() : null;
+    const engine = fullVideo ? await fullVideo.checkReadiness() : null;
     const hasTTS = Boolean(
       creds.openai?.apiKey || process.env.OPENAI_API_KEY ||
       creds.elevenLabs?.apiKey || process.env.ELEVENLABS_API_KEY ||
       creds.azureSpeech?.subscriptionKey || process.env.AZURE_SPEECH_KEY ||
-      hasGemini
+      hasGemini || engine?.ok
     );
     const hasFFmpeg = await checkFFmpeg();
     const hasUpload = Boolean(creds.youtube && this.credentials.tokens?.youtube);
@@ -208,6 +211,9 @@ class YouTubeAutomationAgent {
       { name: 'Video assembly (FFmpeg)', ok: hasFFmpeg, hint: ffmpegInstallHint() },
       { name: 'YouTube upload', ok: hasUpload, hint: 'run: npm run credentials:setup' }
     ];
+    if (engine) {
+      capabilities.splice(3, 0, { name: 'History video engine (history-remotion)', ok: engine.ok, hint: `${engine.message} Falls back to the slideshow.` });
+    }
 
     console.log(chalk.cyan('\n🔎 Capability check:'));
     for (const cap of capabilities) {
@@ -1262,7 +1268,7 @@ class YouTubeAutomationAgent {
       }
       const provider = req.body?.video_provider;
       if (provider !== undefined) {
-        const supported = ['slideshow', 'auto', 'seedance', 'minimax_h3', 'google_omni', 'kling', 'wan'];
+        const supported = ['slideshow', 'auto', 'seedance', 'minimax_h3', 'google_omni', 'kling', 'wan', 'history-remotion'];
         if (!supported.includes(provider)) return res.status(400).json({ error: 'Unsupported video provider' });
         await this.db.setSetting('video_provider', provider);
       }
