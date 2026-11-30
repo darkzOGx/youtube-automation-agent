@@ -132,6 +132,41 @@ Choose **Draft replies** to generate suggested answers in your channel's voice. 
 
 When three or more commenters ask for the same thing, the analysis mines an **audience-requested idea** with comment permalinks as evidence. Like every other learning, it stays pending until you approve it; only then can the Autonomous Channel Operator plan a video that answers it. If no AI text provider is configured, comment sync still works, but the studio records only mechanical facts and never invents themes, drafts, or ideas.
 
+## Content Opportunity Radar (Outlier Finder)
+
+Open **Outlier radar** in the dashboard (or call `POST /api/opportunities/scan`). The radar combines configured-competitor video velocity and **outlier multipliers** (video views divided by that channel's median views, surfacing 2.5x–10x breakout topics), audience-requested themes from real comments, channel history deduplication, and explicit YouTube search demand.
+
+Every opportunity shows transparent component scores (`Demand`, `Channel Fit`, `Freshness`, `Competition Gap`, and `Confidence`) alongside any unavailable signals—missing data is explicitly listed rather than invented, and simulated evidence is never persisted. Approving an opportunity requires explicit operator confirmation (`confirmed: true`), promotes it to the idea backlog with source provenance intact, and unlocks it for Autonomous Channel Operator planning.
+
+## Localization & Dubbing Studio
+
+Inside **Content review**, open **Localization & Dubbing Studio** to translate an approved or drafted production into 10 target languages (Spanish, Hindi, Portuguese, French, German, Arabic, Japanese, Korean, Indonesian, Italian) without mutating the source-language production.
+
+Each language package preserves proper nouns, factual claims, scene timing, synthetic-media disclosures, and intentional-silence decisions. It writes localized `.srt` and `.ass` captions, reuses your TTS provider to generate dubbed narration, and muxes a standalone dubbed MP4 reusing the original visuals with zero extra video-generation spend. Every language requires separate human approval before publishing localized titles, descriptions, and captions through supported YouTube APIs, and generates an explicit YouTube Studio checklist for multi-audio track upload.
+
+## Kinetic Captions, Stock B-Roll, Motion & Auto-Ducked Music
+
+- **Kinetic word-by-word captions:** Choose `kinetic-pop` (Shorts active-word gold pop-in), `karaoke-bold`, `clean-bottom`, or `classic-srt` when proposing or editing Shorts and videos. Both `.srt` and animated `.ass` files are generated and burned via FFmpeg.
+- **Ken Burns motion & transitions:** Local slideshow assembly applies smooth FFmpeg `zoompan` Ken Burns motion and varied `xfade` transitions (`VIDEO_MOTION_EFFECT=kenburns`, or `static` for fixed crossfades).
+- **Free stock B-roll:** Configure `PEXELS_API_KEY` or `PIXABAY_API_KEY` to fetch cached stock video/photo clips with automatic Evidence Desk license provenance.
+- **Auto-ducked music bed:** Set `BGM_TRACK_PATH` to loop royalty-free background music mixed under narration with FFmpeg `sidechaincompress` ducking.
+
+## Viral Channel Recipes & URL / GitHub Repo Ingest
+
+- **Channel Recipes:** Pick a built-in niche recipe (`faceless-history`, `ai-tech-digest`, `storytime-shorts`, `github-repo-explainer`, `quiz-did-you-know`) from the dashboard, CLI (`youtube-automation-agent recipes`), or MCP server to pre-fill format, length, captions, and editorial guardrails.
+- **URL / GitHub Repo → Video + 3 Shorts:** Paste any public GitHub repository URL, release note, blog post, or article into **Create video → Ingest URL** (or run `npx youtube-automation-agent create --from-url <url> --short`). Private/loopback hosts are blocked, key takeaways are extracted, and the original URL is preserved for Evidence Desk provenance.
+
+## YouTube Feed Simulator, Run Receipts & Export Packs
+
+- **YouTube Feed Simulator:** Inside Review Studio, preview your thumbnail and title inside a realistic YouTube Home Feed or Mobile Search layout (dark and light themes) side by side with live YouTube peers (or clearly labeled neutral layout cards when offline), plus a 60-character mobile truncation check.
+- **Shareable Run Receipt:** Generate a truthful 1200×630 SVG build card (`/api/content/:productionId/receipt.svg`) plus one-click X and Markdown summaries showing real MP4 verification, runtime, Shorts count, known API cost, models, and Evidence Desk claim counts.
+- **Multi-Platform Export Pack:** Export ready-to-post copy for YouTube Shorts, TikTok, Instagram Reels, an X Thread (<= 280 chars/post), and LinkedIn plus a local media manifest under `data/exports/<productionId>/`.
+
+## MCP Server & Interactive Demo Sandbox
+
+- **MCP Server:** Run `npm run mcp` or `npx youtube-automation-agent mcp` (configured in `mcp/youtube-automation-agent.mcp.json` and `skills/youtube-automation-agent/SKILL.md`) to drive pipeline status, recipes, URL ingest, Shorts drafting, export packs, receipts, and outlier radar directly from Claude Code, Cursor, Windsurf, or Antigravity.
+- **Interactive Demo Sandbox:** Run `npm run demo` to launch the full dashboard against an isolated temporary SQLite database pre-populated with clearly labeled sandbox data and live YouTube publishing disabled.
+
 ## Automation schedule
 
 The scheduler starts with `npm start` and uses the server's local time.

@@ -613,13 +613,38 @@ class CredentialManager {
   }
   // Validation methods
   hasAITextProvider() {
-    if (this.credentials.openai?.apiKey || this.credentials.gemini?.apiKey || this.credentials.aiProvider?.apiKey) {
+    if (
+      this.credentials.openai?.apiKey ||
+      this.credentials.gemini?.apiKey ||
+      this.credentials.aiProvider?.apiKey ||
+      (this.credentials.aiProvider?.provider && PROVIDERS[this.credentials.aiProvider.provider]?.local)
+    ) {
       return true;
     }
 
     // Environment-variable based configuration (see utils/ai-text-service.js)
-    const envKeys = [...Object.values(PROVIDERS).map(p => p.envKey), 'GEMINI_API_KEY'];
+    const envKeys = [
+      ...Object.values(PROVIDERS).map(p => p.envKey),
+      ...Object.values(PROVIDERS).map(p => p.baseURLEnvKey).filter(Boolean),
+      'GEMINI_API_KEY'
+    ];
     return envKeys.some(key => process.env[key]);
+  }
+
+  hasLocalTTSProvider() {
+    return Boolean(
+      this.credentials.localTts?.baseURL ||
+      process.env.KOKORO_TTS_URL ||
+      process.env.LOCAL_TTS_URL ||
+      this.credentials.edgeTts?.voice ||
+      process.env.EDGE_TTS_VOICE ||
+      this.credentials.piper?.modelPath ||
+      process.env.PIPER_MODEL_PATH
+    );
+  }
+
+  hasLocalGenerationReady() {
+    return this.hasAITextProvider();
   }
 
   getMissingCredentials() {
@@ -630,7 +655,7 @@ class CredentialManager {
     }
 
     if (!this.hasAITextProvider()) {
-      missing.push('an AI provider (OpenAI, Gemini, OpenRouter, Atlas Cloud, Kimi, MiMo, GLM, DeepSeek, or MiniMax)');
+      missing.push('an AI provider (OpenAI, Gemini, OpenRouter, Atlas Cloud, Kimi, MiMo, GLM, DeepSeek, MiniMax, Ollama, or Local LLM)');
     }
 
     return missing;
@@ -743,6 +768,8 @@ class CredentialManager {
           { name: 'GLM (Zhipu AI — GLM-5.3)', value: 'glm' },
           { name: 'DeepSeek (V4.1 Flash)', value: 'deepseek' },
           { name: 'MiniMax (M3.1 Flash)', value: 'minimax' },
+          { name: 'Ollama (100% Local & Free)', value: 'ollama' },
+          { name: 'Local OpenAI-Compatible (LM Studio / vLLM)', value: 'local_llm' },
         ]
       }
     ]);
@@ -757,7 +784,61 @@ class CredentialManager {
       case 'glm': return await this.setupGLMCredentials();
       case 'deepseek': return await this.setupDeepSeekCredentials();
       case 'minimax': return await this.setupMiniMaxCredentials();
+      case 'ollama': return await this.setupOllamaCredentials();
+      case 'local_llm': return await this.setupLocalLLMCredentials();
     }
+  }
+
+  async setupOllamaCredentials() {
+    console.log(chalk.cyan('\n🦙 Ollama Local Setup (No API key required)'));
+    const answers = await inquirer.prompt([
+      {
+        type: 'input',
+        name: 'baseURL',
+        message: 'Ollama OpenAI-compatible base URL:',
+        default: process.env.OLLAMA_BASE_URL || PROVIDERS.ollama.baseURL
+      },
+      {
+        type: 'input',
+        name: 'model',
+        message: 'Model name (e.g., llama3.3, qwen2.5:14b, gemma3):',
+        default: process.env.OLLAMA_MODEL || PROVIDERS.ollama.defaultModel
+      }
+    ]);
+    this.credentials.aiProvider = {
+      provider: 'ollama',
+      apiKey: 'ollama',
+      baseURL: answers.baseURL.trim(),
+      model: answers.model.trim()
+    };
+    await this.saveCredentials();
+    console.log(chalk.green('✅ Ollama local provider configured successfully!'));
+  }
+
+  async setupLocalLLMCredentials() {
+    console.log(chalk.cyan('\n🖥️  Local OpenAI-Compatible LLM Setup (LM Studio / vLLM)'));
+    const answers = await inquirer.prompt([
+      {
+        type: 'input',
+        name: 'baseURL',
+        message: 'Local server base URL:',
+        default: process.env.LOCAL_LLM_BASE_URL || PROVIDERS.local_llm.baseURL
+      },
+      {
+        type: 'input',
+        name: 'model',
+        message: 'Model ID served by your local endpoint:',
+        default: process.env.LOCAL_LLM_MODEL || PROVIDERS.local_llm.defaultModel
+      }
+    ]);
+    this.credentials.aiProvider = {
+      provider: 'local_llm',
+      apiKey: 'local-llm',
+      baseURL: answers.baseURL.trim(),
+      model: answers.model.trim()
+    };
+    await this.saveCredentials();
+    console.log(chalk.green('✅ Local LLM provider configured successfully!'));
   }
 
   async setupTTSService() {

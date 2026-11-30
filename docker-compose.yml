@@ -1,0 +1,45 @@
+services:
+  youtube-agent:
+    build: .
+    container_name: youtube-automation-agent
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3456}:3456"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=3456
+      - API_KEY=${API_KEY:-}
+      - DEMO_MODE=${DEMO_MODE:-0}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}
+      - ELEVENLABS_API_KEY=${ELEVENLABS_API_KEY:-}
+      - ELEVENLABS_VOICE_ID=${ELEVENLABS_VOICE_ID:-}
+      - PEXELS_API_KEY=${PEXELS_API_KEY:-}
+      - PIXABAY_API_KEY=${PIXABAY_API_KEY:-}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-}
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-}
+      - KOKORO_TTS_URL=${KOKORO_TTS_URL:-}
+      - VIDEO_PROVIDER=${VIDEO_PROVIDER:-slideshow}
+      - VIDEO_MOTION_EFFECT=${VIDEO_MOTION_EFFECT:-kenburns}
+      - CHANNEL_NAME=${CHANNEL_NAME:-Your Channel Name}
+    volumes:
+      - ./data:/app/data
+      - ./config:/app/config
+      - ./logs:/app/logs
+      - ./uploads:/app/uploads
+
+  # Optional 100% local LLM stack: run `docker compose --profile local up`
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["local"]
+    container_name: yaa-ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+
+volumes:
+  ollama_models:

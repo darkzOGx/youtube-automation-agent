@@ -13,8 +13,8 @@
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   const MINI_LABELS = {
-    overview: 'Home', operator: 'Operator', pipeline: 'Pipeline',
-    calendar: 'Calendar', analytics: 'Stats', readiness: 'Checks', settings: 'Setup'
+    overview: 'Home', operator: 'Operator', pipeline: 'Pipeline', radar: 'Radar',
+    calendar: 'Calendar', analytics: 'Stats', engagement: 'Audience', readiness: 'Checks', settings: 'Setup'
   };
   function ensureMiniLabels() {
     $$('.nav-item').forEach(item => {
@@ -34,8 +34,10 @@
     overview: ['OPERATOR OVERVIEW', 'Know what happens next.', 'Overview'],
     operator: ['AUTONOMOUS OPERATOR', 'Give YouTube Automation Agent the strategy.', 'Operator'],
     pipeline: ['CONTENT OPERATIONS', 'From idea to published.', 'Pipeline'],
+    radar: ['OUTLIER RADAR', 'Find proven demand before producing.', 'Outlier Radar'],
     calendar: ['EDITORIAL PLANNING', 'Plan before you generate.', 'Calendar'],
     analytics: ['PERFORMANCE', 'Turn results into the next move.', 'Analytics'],
+    engagement: ['AUDIENCE ENGAGEMENT', 'Talk with the people watching.', 'Engagement'],
     readiness: ['PRODUCTION READINESS', 'Verify before autonomy runs.', 'Readiness'],
     settings: ['CHANNEL GUARDRAILS', 'Make every agent sound like you.', 'Setup']
   };

@@ -180,3 +180,22 @@ curl -X POST http://localhost:3456/api/content/:contentId/approve \
 | POST | `/api/engagement/:videoId/draft-replies` | Draft suggested replies |
 | PATCH | `/api/engagement/replies/:draftId` | Edit a draft reply |
 | POST | `/api/engagement/replies/:draftId/approve` | Approve and post a reply |
+
+### Recipes, URL ingest, Outlier Radar, Export Packs, Receipts & Localization
+
+| Method | Route | Purpose |
+| --- | --- | --- |
+| GET | `/api/recipes` | List built-in viral channel recipes, caption styles, and supported dubbing languages |
+| POST | `/api/ingest-url` | Ingest a public GitHub repo, article URL, or pasted text into a structured brief |
+| GET | `/api/opportunities` | List Content Opportunity Radar items (competitor outliers & audience demand) |
+| POST | `/api/opportunities/scan` | Run a quota-budgeted outlier, audience-demand, and search scan |
+| POST | `/api/opportunities/:id/approve` | Approve an opportunity (`confirmed: true`) to promote into backlog & Operator planning |
+| POST | `/api/opportunities/:id/dismiss` | Dismiss an opportunity |
+| GET | `/api/content/:productionId/feed-preview` | YouTube Home/Mobile Feed Simulator comparison payload |
+| GET | `/api/content/:productionId/receipt` | Truthful Run Receipt JSON (`svg`, `xPost`, `markdown`, stats) |
+| GET | `/api/content/:productionId/receipt.svg` | Downloadable 1200×630 SVG Run Receipt card |
+| GET, POST | `/api/content/:productionId/export-pack` | Preview or write multi-platform TikTok/Reels/Shorts/X/LinkedIn export pack |
+| GET, POST | `/api/content/:productionId/localizations` | List or create a translated + dubbed language package |
+| PATCH | `/api/content/:productionId/localizations/:locId` | Edit localized title, description, tags, or scene script |
+| POST | `/api/content/:productionId/localizations/:locId/approve` | Separately approve a language package (`confirmed: true`) |
+| POST | `/api/content/:productionId/localizations/:locId/publish` | Publish approved localized metadata & `.srt` captions via YouTube API |

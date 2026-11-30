@@ -3,8 +3,13 @@
   "version": "2.12.0",
   "description": "YouTube Automation Agent is an open-source AI agent that runs a YouTube channel end to end",
   "main": "index.js",
+  "bin": {
+    "youtube-automation-agent": "bin/cli.js"
+  },
   "scripts": {
     "start": "node index.js",
+    "demo": "node index.js --demo",
+    "mcp": "node mcp/server.js",
     "setup": "node setup.js",
     "walkthrough": "node walkthrough.js",
     "growth:snapshot": "node scripts/growth/snapshot-github.js",

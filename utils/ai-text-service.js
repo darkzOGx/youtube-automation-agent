@@ -80,6 +80,24 @@ const PROVIDERS = {
     // silently switch Gemini users with a video key over to MiniMax text.
     envKey: 'MINIMAX_TEXT_API_KEY',
   },
+  ollama: {
+    name: 'Ollama (Local)',
+    baseURL: 'http://127.0.0.1:11434/v1',
+    defaultModel: 'llama3.3',
+    models: ['llama3.3', 'qwen2.5:14b', 'qwen2.5:7b', 'gemma3', 'mistral'],
+    envKey: 'OLLAMA_MODEL',
+    baseURLEnvKey: 'OLLAMA_BASE_URL',
+    local: true,
+  },
+  local_llm: {
+    name: 'Local OpenAI-Compatible (LM Studio / vLLM)',
+    baseURL: 'http://127.0.0.1:1234/v1',
+    defaultModel: 'local-model',
+    models: ['local-model'],
+    envKey: 'LOCAL_LLM_BASE_URL',
+    baseURLEnvKey: 'LOCAL_LLM_BASE_URL',
+    local: true,
+  },
 };
 
 class AITextService {
@@ -97,9 +115,16 @@ class AITextService {
     const provider = credentials.aiProvider?.provider;
     const apiKey = credentials.aiProvider?.apiKey;
     const model = credentials.aiProvider?.model;
+    const customBaseURL = credentials.aiProvider?.baseURL;
 
-    if (provider && PROVIDERS[provider] && apiKey) {
-      return this._initOpenAICompatible(PROVIDERS[provider], apiKey, model || process.env.AI_MODEL);
+    if (provider && PROVIDERS[provider] && (apiKey || PROVIDERS[provider].local)) {
+      const preset = PROVIDERS[provider];
+      const effectiveBaseURL = customBaseURL || (preset.baseURLEnvKey ? process.env[preset.baseURLEnvKey] : null) || preset.baseURL;
+      return this._initOpenAICompatible(
+        { ...preset, baseURL: effectiveBaseURL },
+        apiKey || (preset.local ? 'local-no-key' : ''),
+        model || process.env.AI_MODEL
+      );
     }
 
     if (credentials.openai?.apiKey) {
@@ -111,10 +136,17 @@ class AITextService {
     }
 
     for (const [id, preset] of Object.entries(PROVIDERS)) {
-      const key = process.env[preset.envKey];
-      if (key) {
-        const envModel = (id === 'openai' ? process.env.OPENAI_MODEL : null) || process.env.AI_MODEL;
-        return this._initOpenAICompatible(preset, key, envModel);
+      const envVal = process.env[preset.envKey];
+      const localBaseVal = preset.local && preset.baseURLEnvKey ? process.env[preset.baseURLEnvKey] : null;
+      if (envVal || localBaseVal) {
+        const effectiveBaseURL = localBaseVal || preset.baseURL;
+        const effectiveKey = preset.local ? (process.env.LOCAL_LLM_API_KEY || 'local-no-key') : envVal;
+        const envModel =
+          (id === 'openai' ? process.env.OPENAI_MODEL : null) ||
+          (id === 'ollama' ? process.env.OLLAMA_MODEL : null) ||
+          (id === 'local_llm' ? process.env.LOCAL_LLM_MODEL : null) ||
+          process.env.AI_MODEL;
+        return this._initOpenAICompatible({ ...preset, baseURL: effectiveBaseURL }, effectiveKey, envModel);
       }
     }
 

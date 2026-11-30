@@ -88,6 +88,10 @@ data/captions/
 data/scripts/
 data/videos/
 data/thumbnails/
+data/shorts/
+data/exports/
+data/localizations/
+data/stock-cache/
 
 # Claude worktrees
 .claude/worktrees/

@@ -2,12 +2,17 @@ const OpenAI = require('openai');
 const Replicate = require('replicate');
 const fs = require('fs').promises;
 const path = require('path');
+const { execFile } = require('child_process');
+const { promisify } = require('util');
 const axios = require('axios');
 const sharp = require('sharp');
 const { Logger } = require('./logger');
 const { runFFmpeg, getMediaDuration, checkFFmpeg, ffmpegInstallHint } = require('./ffmpeg');
 const { MediaGenerationService } = require('./media-generation-service');
+const { StockBRollService } = require('./stock-broll-service');
+const { buildBurnFilter } = require('./kinetic-captions-service');
 
+const execFileAsync = promisify(execFile);
 const DEFAULT_OPENAI_IMAGE_MODEL = 'gpt-image-2.6-flare';
 
 // Turns an image provider SDK error into one readable line that leads with the
@@ -108,6 +113,18 @@ class AIVideoGenerator {
     // Azure Speech configuration
     this.azureSpeechKey = resolvedCredentials.azure?.speechKey || process.env.AZURE_SPEECH_KEY;
     this.azureSpeechRegion = resolvedCredentials.azure?.speechRegion || process.env.AZURE_SPEECH_REGION;
+
+    // Local / zero-key TTS configuration (Kokoro / OpenedAI Speech / Edge-TTS / Piper)
+    this.localTtsUrl = resolvedCredentials.localTts?.baseURL || process.env.KOKORO_TTS_URL || process.env.LOCAL_TTS_URL || null;
+    this.localTtsVoice = resolvedCredentials.localTts?.voice || process.env.LOCAL_TTS_VOICE || process.env.KOKORO_TTS_VOICE || 'af_heart';
+    this.localTtsModel = resolvedCredentials.localTts?.model || process.env.LOCAL_TTS_MODEL || 'kokoro';
+    this.edgeTtsVoice = resolvedCredentials.edgeTts?.voice || process.env.EDGE_TTS_VOICE || null;
+    this.piperModelPath = resolvedCredentials.piper?.modelPath || process.env.PIPER_MODEL_PATH || null;
+
+    // Free stock B-roll (Pexels / Pixabay) and background music defaults
+    this.stockBRoll = options.stockBRoll || new StockBRollService(resolvedCredentials, { logger: this.logger });
+    this.lastStockAssets = [];
+
     this.mediaGeneration = options.mediaGeneration || (this.db
       ? new MediaGenerationService(this.db, resolvedCredentials, { logger: this.logger })
       : null);
@@ -118,10 +135,15 @@ class AIVideoGenerator {
     this.lastNarrationResult = null;
     let provider = 'simulation';
     let model = null;
+    const preferLocal = String(process.env.TTS_PROVIDER || '').toLowerCase() === 'local';
 
     try {
       let generatedPath;
-      if (this.elevenLabsApiKey && this.elevenLabsVoiceId) {
+      if (preferLocal && this.localTtsUrl) {
+        provider = 'local_tts';
+        model = this.localTtsModel;
+        generatedPath = await this.generateLocalOpenAITTS(text, outputPath);
+      } else if (this.elevenLabsApiKey && this.elevenLabsVoiceId) {
         provider = 'elevenlabs';
         model = this.elevenLabsModel;
         generatedPath = await this.generateElevenLabsTTS(text, outputPath);
@@ -133,11 +155,24 @@ class AIVideoGenerator {
         provider = 'gemini';
         model = process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts';
         generatedPath = await this.generateGeminiTTS(text, outputPath);
+      } else if (this.localTtsUrl) {
+        provider = 'local_tts';
+        model = this.localTtsModel;
+        generatedPath = await this.generateLocalOpenAITTS(text, outputPath);
+      } else if (this.edgeTtsVoice) {
+        provider = 'edge_tts';
+        model = this.edgeTtsVoice;
+        generatedPath = await this.generateEdgeTTS(text, outputPath);
+      } else if (this.piperModelPath) {
+        provider = 'piper';
+        model = path.basename(this.piperModelPath);
+        generatedPath = await this.generatePiperTTS(text, outputPath);
       } else {
         generatedPath = await this.simulateTTSGeneration(text, outputPath);
       }
 
       const usable = await this.isUsableAudioFile(generatedPath);
+      const localFree = ['local_tts', 'edge_tts', 'piper', 'simulation'].includes(provider);
       this.lastNarrationResult = {
         status: usable ? 'ready' : 'unavailable',
         path: generatedPath,
@@ -146,18 +181,85 @@ class AIVideoGenerator {
         externalTaskId: null,
         generatedAt: new Date().toISOString(),
         simulated: !usable,
-        cost: { provider, amount: null, currency: null, invoiceRequired: provider !== 'simulation' }
+        cost: {
+          provider,
+          amount: localFree ? 0 : null,
+          currency: localFree ? 'USD' : null,
+          invoiceRequired: !localFree
+        }
       };
       return generatedPath;
     } catch (error) {
       this.lastNarrationResult = {
         status: 'failed', path: null, provider, model, externalTaskId: null,
         generatedAt: new Date().toISOString(), simulated: false, error: error.message,
-        cost: { provider, amount: null, currency: null, invoiceRequired: provider !== 'simulation' }
+        cost: { provider, amount: null, currency: null, invoiceRequired: !['local_tts', 'edge_tts', 'piper', 'simulation'].includes(provider) }
       };
       this.logger.error('TTS generation failed:', error);
       throw error;
     }
+  }
+
+  async generateLocalOpenAITTS(text, outputPath) {
+    const base = String(this.localTtsUrl || '').replace(/\/+$/, '');
+    const endpoint = /\/audio\/speech$/i.test(base)
+      ? base
+      : /\/v1$/i.test(base)
+        ? `${base}/audio/speech`
+        : `${base}/v1/audio/speech`;
+    const response = await axios({
+      method: 'POST',
+      url: endpoint,
+      data: {
+        model: this.localTtsModel,
+        voice: this.localTtsVoice,
+        input: text,
+        response_format: 'mp3'
+      },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(process.env.LOCAL_TTS_API_KEY ? { Authorization: `Bearer ${process.env.LOCAL_TTS_API_KEY}` } : {})
+      },
+      responseType: 'arraybuffer',
+      timeout: 120000
+    });
+    const buffer = Buffer.from(response.data);
+    if (!buffer.length) {
+      throw new Error('Local TTS endpoint returned empty audio');
+    }
+    await fs.mkdir(path.dirname(outputPath), { recursive: true });
+    await fs.writeFile(outputPath, buffer);
+    this.logger.info(`Local TTS generation complete (${this.localTtsModel})`);
+    return outputPath;
+  }
+
+  async generateEdgeTTS(text, outputPath) {
+    await fs.mkdir(path.dirname(outputPath), { recursive: true });
+    const voice = this.edgeTtsVoice || 'en-US-AndrewNeural';
+    await execFileAsync('edge-tts', ['--voice', voice, '--text', text, '--write-media', outputPath], {
+      timeout: 120000
+    });
+    this.logger.info(`Edge-TTS generation complete (${voice})`);
+    return outputPath;
+  }
+
+  async generatePiperTTS(text, outputPath) {
+    await fs.mkdir(path.dirname(outputPath), { recursive: true });
+    const wavPath = outputPath.replace(/\.[^.]+$/, '.wav');
+    await new Promise((resolve, reject) => {
+      const child = execFile('piper', ['--model', this.piperModelPath, '--output_file', wavPath], { timeout: 120000 }, error => {
+        if (error) reject(error);
+        else resolve();
+      });
+      child.stdin.write(String(text || ''));
+      child.stdin.end();
+    });
+    if (wavPath !== outputPath) {
+      await runFFmpeg(['-y', '-i', wavPath, '-c:a', 'libmp3lame', '-b:a', '192k', outputPath]);
+      await fs.unlink(wavPath).catch(() => {});
+    }
+    this.logger.info('Piper local TTS generation complete');
+    return outputPath;
   }
 
   async generateElevenLabsTTS(text, outputPath) {
@@ -250,6 +352,17 @@ class AIVideoGenerator {
 
     try {
       if (!this.openai && !this.gemini) {
+        if (this.stockBRoll?.isAvailable() && process.env.STOCK_BROLL_ENABLED !== 'false') {
+          const stockPhotos = await this.stockBRoll.fetchForScenes([prompt], {
+            mediaType: 'photo',
+            orientation: 'landscape',
+            maxClips: count
+          });
+          if (stockPhotos.length) {
+            this.lastStockAssets.push(...stockPhotos);
+            return stockPhotos.map(item => item.localPath);
+          }
+        }
         return await this.simulateVisualAssets(prompt, style, count);
       }
 
@@ -440,8 +553,69 @@ class AIVideoGenerator {
         }
       }
 
-      const produced = await this.generateSlideshowVideo(script, visualAssets, audioPath, outputPath);
-      this.lastVideoResult = { requestedProvider: 'slideshow', actualProvider: 'slideshow', model: 'local-ffmpeg', mode: 'slideshow', generatedSeconds: 0, tasks: [], scenes: [] };
+      // Optional free stock B-roll video clips (Pexels / Pixabay) when configured
+      if (this.stockBRoll?.isAvailable() && process.env.STOCK_BROLL_ENABLED !== 'false') {
+        const prompts = [
+          script?.hook?.text || script?.title,
+          ...((script?.mainContent?.sections || []).map(section => `${section.title || ''} ${typeof section.content === 'string' ? section.content : ''}`))
+        ].filter(Boolean);
+        const stockClips = await this.stockBRoll.fetchForScenes(prompts, {
+          mediaType: 'video',
+          orientation: options.orientation || 'landscape',
+          maxClips: Math.min(6, Math.max(2, prompts.length))
+        });
+        if (stockClips.length) {
+          this.lastStockAssets = stockClips;
+          const totalSeconds = this.parseDurationSeconds(options.estimatedDuration || this.calculateScriptDuration(script));
+          const perClip = Math.max(4, totalSeconds / stockClips.length);
+          const segments = stockClips.map(clip => ({
+            type: 'video',
+            path: clip.localPath,
+            duration: Math.min(clip.duration || perClip, perClip)
+          }));
+          const produced = await this.generateHybridVideo(
+            segments.map((seg, index) => ({ ...seg, index, label: `Stock ${index + 1}` })),
+            visualAssets,
+            audioPath,
+            outputPath,
+            totalSeconds,
+            options
+          );
+          this.lastVideoResult = {
+            requestedProvider: 'stock_broll',
+            actualProvider: stockClips[0].provider,
+            model: `${stockClips[0].provider}-stock-video`,
+            mode: 'stock_broll',
+            generatedSeconds: 0,
+            stockAssets: stockClips.map(clip => ({
+              provider: clip.provider,
+              externalId: clip.externalId,
+              sourceUrl: clip.sourceUrl,
+              creator: clip.creator,
+              license: clip.license,
+              localPath: clip.localPath
+            })),
+            tasks: [],
+            scenes: stockClips.map((clip, index) => ({
+              index, label: `Stock B-roll ${index + 1}`, prompt: clip.query, duration: clip.duration,
+              path: clip.localPath, provider: clip.provider, model: 'stock-video'
+            }))
+          };
+          return produced;
+        }
+      }
+
+      const produced = await this.generateSlideshowVideo(script, visualAssets, audioPath, outputPath, options);
+      this.lastVideoResult = {
+        requestedProvider: 'slideshow',
+        actualProvider: 'slideshow',
+        model: 'local-ffmpeg',
+        mode: 'slideshow',
+        motionEffect: options.motionEffect || process.env.VIDEO_MOTION_EFFECT || 'kenburns',
+        generatedSeconds: 0,
+        tasks: [],
+        scenes: []
+      };
       return produced;
     } catch (error) {
       // The Logger's console line only shows the message string, so put the real
@@ -469,7 +643,7 @@ class AIVideoGenerator {
     }
   }
 
-  async generateHybridVideo(clips, visualAssets, audioPath, outputPath, totalDuration) {
+  async generateHybridVideo(clips, visualAssets, audioPath, outputPath, totalDuration, options = {}) {
     if (!(await checkFFmpeg())) throw new Error(ffmpegInstallHint());
     const validImages = await this.filterLocalImageAssets(visualAssets);
     const segments = clips.map(clip => ({ type: 'video', path: clip.path, duration: clip.duration }));
@@ -483,7 +657,7 @@ class AIVideoGenerator {
 
     const visualPath = outputPath.replace(/\.mp4$/i, '_hybrid_visual.mp4');
     await this.renderMediaTimeline(segments, visualPath);
-    await this.addAudioToVideo(visualPath, audioPath, outputPath, { loopVideo: true });
+    await this.addAudioToVideo(visualPath, audioPath, outputPath, { ...options, loopVideo: true });
     await fs.unlink(visualPath).catch(() => {});
     return outputPath;
   }
@@ -551,7 +725,7 @@ class AIVideoGenerator {
     return outputPath;
   }
 
-  async generateSlideshowVideo(script, visualAssets, audioPath, outputPath) {
+  async generateSlideshowVideo(script, visualAssets, audioPath, outputPath, options = {}) {
     this.logger.info('Creating slideshow video...');
 
     if (!(await checkFFmpeg())) {
@@ -575,7 +749,7 @@ class AIVideoGenerator {
       await page.waitForTimeout(1000); // Wait for assets to load
 
       // Capture ONE still per slide instead of screenshotting at 30fps —
-      // FFmpeg turns the stills into a crossfaded video in seconds.
+      // FFmpeg turns the stills into a Ken Burns motion video with crossfades.
       const slideCount = await page.evaluate(() => document.querySelectorAll('.slide').length);
       await fs.mkdir(slidesDir, { recursive: true });
 
@@ -594,10 +768,12 @@ class AIVideoGenerator {
 
       const videoPath = outputPath.replace('.mp4', '_visual.mp4');
       const duration = await this.resolveSlideshowDuration(script, audioPath);
-      await this.renderSlidesToVideo(stills, duration, videoPath);
+      await this.renderSlidesToVideo(stills, duration, videoPath, {
+        motionEffect: options.motionEffect || process.env.VIDEO_MOTION_EFFECT || 'kenburns'
+      });
 
-      // Add audio
-      await this.addAudioToVideo(videoPath, audioPath, outputPath);
+      // Add audio (plus optional auto-ducked background music & burned captions)
+      await this.addAudioToVideo(videoPath, audioPath, outputPath, options);
 
       return outputPath;
     } finally {
@@ -615,7 +791,21 @@ class AIVideoGenerator {
     }
   }
 
-  async renderSlidesToVideo(stills, totalDuration, videoPath) {
+  buildKenBurnsFilter(inputIndex, frames, width, height, variant = 0) {
+    const safeFrames = Math.max(30, Math.round(frames));
+    const mode = variant % 3;
+    let zoompan;
+    if (mode === 0) {
+      zoompan = `zoompan=z='min(zoom+0.0006,1.10)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${safeFrames}:s=${width}x${height}:fps=30`;
+    } else if (mode === 1) {
+      zoompan = `zoompan=z='if(lte(on,1),1.10,max(1.0,zoom-0.0006))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${safeFrames}:s=${width}x${height}:fps=30`;
+    } else {
+      zoompan = `zoompan=z='1.06':x='(iw-iw/zoom)*(on/${safeFrames})':y='ih/2-(ih/zoom/2)':d=${safeFrames}:s=${width}x${height}:fps=30`;
+    }
+    return `[${inputIndex}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},${zoompan},setpts=PTS-STARTPTS,setsar=1,format=yuv420p[s${inputIndex}]`;
+  }
+
+  async renderSlidesToVideo(stills, totalDuration, videoPath, options = {}) {
     if (stills.length === 0) {
       throw new Error('No slides to render');
     }
@@ -623,8 +813,62 @@ class AIVideoGenerator {
     const fade = 0.5;
     const overlapDuration = fade * Math.max(0, stills.length - 1);
     const perSlide = Math.max(2, (totalDuration + overlapDuration) / stills.length);
+    const motionEffect = String(options.motionEffect || process.env.VIDEO_MOTION_EFFECT || 'kenburns').toLowerCase();
+    const useKenBurns = motionEffect !== 'static';
+
+    let width = 1920;
+    let height = 1080;
+    try {
+      const meta = await sharp(stills[0]).metadata();
+      if (meta.width && meta.height) {
+        width = meta.width % 2 === 0 ? meta.width : meta.width - 1;
+        height = meta.height % 2 === 0 ? meta.height : meta.height - 1;
+      }
+    } catch (_error) { /* keep 1920x1080 default */ }
 
     const args = ['-y'];
+    const filters = [];
+
+    if (useKenBurns) {
+      const frames = Math.max(30, Math.round(perSlide * 30));
+      for (let i = 0; i < stills.length; i++) {
+        args.push('-i', stills[i]);
+        filters.push(this.buildKenBurnsFilter(i, frames, width, height, i));
+      }
+      if (stills.length === 1) {
+        args.push(
+          '-filter_complex', filters.join(';'),
+          '-map', '[s0]',
+          '-c:v', 'libx264',
+          '-preset', 'veryfast',
+          '-r', '30',
+          videoPath
+        );
+        await runFFmpeg(args);
+        return videoPath;
+      }
+      let prev = '[s0]';
+      const transitions = ['fade', 'smoothleft', 'dissolve', 'smoothright'];
+      for (let i = 1; i < stills.length; i++) {
+        const out = `[v${i}]`;
+        const offset = (i * (perSlide - fade)).toFixed(2);
+        const transition = transitions[(i - 1) % transitions.length];
+        filters.push(`${prev}[s${i}]xfade=transition=${transition}:duration=${fade}:offset=${offset}${out}`);
+        prev = out;
+      }
+      filters.push(`${prev}format=yuv420p[vfinal]`);
+      args.push(
+        '-filter_complex', filters.join(';'),
+        '-map', '[vfinal]',
+        '-c:v', 'libx264',
+        '-preset', 'veryfast',
+        '-r', '30',
+        videoPath
+      );
+      await runFFmpeg(args);
+      return videoPath;
+    }
+
     for (const still of stills) {
       args.push('-loop', '1', '-t', perSlide.toFixed(2), '-framerate', '30', '-i', still);
     }
@@ -636,7 +880,6 @@ class AIVideoGenerator {
     }
 
     // Chain crossfades: transition k starts fade seconds before slide k ends
-    const filters = [];
     let prev = '[0:v]';
     for (let i = 1; i < stills.length; i++) {
       const out = `[v${i}]`;
@@ -927,6 +1170,14 @@ class AIVideoGenerator {
     return Math.max(30, Math.ceil((totalWords / 150) * 60));
   }
 
+  async resolveBgmTrack(options = {}) {
+    const candidate = options.bgmPath || process.env.BGM_TRACK_PATH || null;
+    if (candidate && await this.isUsableAudioFile(candidate)) {
+      return candidate;
+    }
+    return null;
+  }
+
   async addAudioToVideo(videoPath, audioPath, outputPath, options = {}) {
     const hasRealAudio = await this.isUsableAudioFile(audioPath);
 
@@ -947,13 +1198,51 @@ class AIVideoGenerator {
       : outputPath;
 
     const videoInput = options.loopVideo ? ['-stream_loop', '-1', '-i', videoPath] : ['-i', videoPath];
-    await runFFmpeg(['-y', ...videoInput, '-i', audioPath, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-shortest', muxPath]);
+    const bgmPath = options.disableBgm ? null : await this.resolveBgmTrack(options);
+    const captionsPath = options.burnCaptions && options.captionsPath ? options.captionsPath : null;
+    const bgmVolume = Math.min(0.6, Math.max(0.02, Number(options.bgmVolume ?? process.env.BGM_VOLUME ?? 0.16)));
+
+    if (bgmPath || captionsPath) {
+      const args = ['-y', ...videoInput, '-i', audioPath];
+      const filterParts = [];
+      let videoMap = '0:v:0';
+      let audioMap = '1:a:0';
+
+      if (bgmPath) {
+        args.push('-stream_loop', '-1', '-i', bgmPath);
+        // Sidechain-duck background music cleanly under narration so voice always stays crisp
+        filterParts.push(
+          `[1:a]asplit=2[voice][sc]`,
+          `[2:a]volume=${bgmVolume.toFixed(2)}[music]`,
+          `[music][sc]sidechaincompress=threshold=0.03:ratio=6:attack=25:release=350[ducked]`,
+          `[voice][ducked]amix=inputs=2:duration=first:dropout_transition=2,alimiter=limit=0.95[aout]`
+        );
+        audioMap = '[aout]';
+      }
+
+      if (captionsPath) {
+        const burnFilter = buildBurnFilter(captionsPath, options.captionStyle || 'clean-bottom');
+        filterParts.push(`[0:v]${burnFilter},format=yuv420p[vout]`);
+        videoMap = '[vout]';
+      }
+
+      args.push('-filter_complex', filterParts.join(';'), '-map', videoMap, '-map', audioMap);
+      if (captionsPath) {
+        args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21');
+      } else {
+        args.push('-c:v', 'copy');
+      }
+      args.push('-c:a', 'aac', '-b:a', '192k', '-shortest', muxPath);
+      await runFFmpeg(args);
+    } else {
+      await runFFmpeg(['-y', ...videoInput, '-i', audioPath, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-shortest', muxPath]);
+    }
 
     if (muxPath !== outputPath) {
       await fs.rename(muxPath, outputPath);
     }
 
-    this.logger.info('Audio added to video successfully');
+    this.logger.info(bgmPath ? 'Audio + auto-ducked background music added to video successfully' : 'Audio added to video successfully');
     return outputPath;
   }
 

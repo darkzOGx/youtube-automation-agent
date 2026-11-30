@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: youtube-automation-agent
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: PORT
+        value: 3456
+      - key: API_KEY
+        generateValue: true
+      - key: VIDEO_PROVIDER
+        value: slideshow
+      - key: VIDEO_MOTION_EFFECT
+        value: kenburns
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: PEXELS_API_KEY
+        sync: false
+    disk:
+      name: youtube-agent-data
+      mountPath: /app/data
+      sizeGB: 10
