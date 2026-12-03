@@ -802,7 +802,7 @@ class AIVideoGenerator {
     } else {
       zoompan = `zoompan=z='1.06':x='(iw-iw/zoom)*(on/${safeFrames})':y='ih/2-(ih/zoom/2)':d=${safeFrames}:s=${width}x${height}:fps=30`;
     }
-    return `[${inputIndex}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},${zoompan},setpts=PTS-STARTPTS,setsar=1,format=yuv420p[s${inputIndex}]`;
+    return `[${inputIndex}:v]fps=30,scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},${zoompan},setsar=1,settb=AVTB,setpts=N/(30*TB),fps=30,format=yuv420p[s${inputIndex}]`;
   }
 
   async renderSlidesToVideo(stills, totalDuration, videoPath, options = {}) {
