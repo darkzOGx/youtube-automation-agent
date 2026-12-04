@@ -28,7 +28,7 @@ const MAX_SCENES_PER_CHAPTER = 12;
 const SCENE_SPEC = `Scene types (animated, hand-drawn) and their "props". Pick the one that ACTS OUT the sentence:
 - street: {"fire": 0.0-1.0, "people": "none|calm|running|watching", "time": "day|night", "label": "place name"}  people and houses in a town street
 - panorama: {"fire": 0.0-1.0, "landmark": "building name", "time": "day|night"}  the whole city from afar
-- oldmap: {"focus": ["Country name in English"], "places": [{"name": "Place", "lon": 0.0, "lat": 0.0}], "label": "...", "spread": false}  where it happened
+- oldmap: {"focus": ["Country name in English"], "places": [{"name": "Place", "lon": <its real longitude>, "lat": <its real latitude>}], "label": "...", "spread": false}  where it happened
 - interior: {"room": "bakery|palace|study|home", "characters": [{"role": "historian|scientist|ruler|villager|elder|child", "name": "...", "action": "talk|wave|point|nod|walk|gasp|cheer|idle", "mood": "neutral|happy|sad|scared|proud|surprised|determined"}], "fire": 0.0}  inside a room
 - stat: {"value": 13200, "unit": "houses", "label": "short phrase"}  one number said in the sentence
 - calendar: {"day": 2, "month": "September", "year": 1666, "label": "short"}  when the story moves to a new date
@@ -82,6 +82,15 @@ function fitText(scene) {
     if (props.role === 'ruler' && /\b(mayor|minister|governor|official|alderman|judge|general|chancellor|secretary)\b/i.test(`${props.title || ''} ${props.name || ''}`)) props.role = 'elder';
     props.name = shortName(props.name, 30);
     if (props.title) props.title = String(props.title).slice(0, 50);
+  }
+  if (scene.type === 'oldmap') {
+    // The model copied the prompt's example coordinates (0, 0: open sea) and focused "England",
+    // which is not a country on the map, so the Great Fire map was blank paper.
+    props.focus = (Array.isArray(props.focus) ? props.focus : []).map(name => (/^(england|scotland|wales|britain|great britain|uk)$/i.test(String(name).trim()) ? 'United Kingdom' : String(name)));
+    props.places = (Array.isArray(props.places) ? props.places : []).filter(place => {
+      const lon = Number(place?.lon), lat = Number(place?.lat);
+      return Number.isFinite(lon) && Number.isFinite(lat) && Math.abs(lon) <= 180 && Math.abs(lat) <= 90 && (lon !== 0 || lat !== 0);
+    });
   }
   if (typeof props.label === 'string' && props.label.length > 40) props.label = props.label.slice(0, 41).replace(/\s+\S*$/, '');
 }
@@ -318,6 +327,7 @@ class HistoryRemotionProvider extends VideoProvider {
     const chapters = [];
     const origin = [];
     const types = [];
+    const rooms = new Set();
     for (const block of blocks) {
       const answer = answers.get(block.id);
       const note = message => repairs.push(`block ${block.id}: ${message}`);
@@ -356,6 +366,13 @@ class HistoryRemotionProvider extends VideoProvider {
           note('interior without characters (nothing moves); replaced');
           scene = null;
         }
+        // The Great Fire run showed the same baker in the same bakery for three unrelated sentences.
+        const room = scene?.type === 'interior' ? `${scene.props.room}|${scene.props.characters.map(c => c?.name).join(',')}` : null;
+        if (room && rooms.has(room)) {
+          note('same room and characters as an earlier beat; replaced');
+          scene = null;
+        }
+        if (room && scene) rooms.add(room);
         if (scene && !fits(scene)) {
           note(`${scene.type} scene did not fit the engine schema; replaced`);
           scene = null;

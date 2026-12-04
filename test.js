@@ -1203,6 +1203,15 @@ class SystemTest {
         : { id, type: 'street', sources: ['https://en.wikipedia.org/wiki/Pompeii'], props: { fire: 0.5, label: 'The Great Fire of London changed the landscape' } }) }));
       const tidy = (await provider.buildEpisode(samey)).chapters.flatMap(c => c.scenes);
       expect(!tidy.some(s => s.type === 'interior') && tidy.filter(s => s.props.label).every(s => s.props.label === 'The Great Fire of London changed the'), 'An empty room must be replaced and long labels cut at a word');
+      // From the server run: a blank map (0,0 coordinates, "England") and one bakery scene used three times.
+      replies.push(JSON.stringify({ category: 'disaster', blocks: [1, 2, 3, 4, 5, 6, 7].map(id => id === 1
+        ? { id, type: 'oldmap', sources: ['https://en.wikipedia.org/wiki/Pompeii'], props: { focus: ['England'], places: [{ name: 'City of London', lon: 0, lat: 0 }, { name: 'Pudding Lane', lon: -0.086, lat: 51.51 }] } }
+        : id % 2 ? { id, type: 'interior', sources: ['https://en.wikipedia.org/wiki/Pompeii'], props: { room: 'bakery', characters: [{ role: 'elder', name: 'Thomas Farriner', action: 'idle' }] } }
+        : { id, type: 'street', sources: ['https://en.wikipedia.org/wiki/Pompeii'], props: { fire: 0.5 } }) }));
+      const mapped = (await provider.buildEpisode(samey)).chapters.flatMap(c => c.scenes);
+      const oldmap = mapped.find(s => s.type === 'oldmap');
+      expect(oldmap && oldmap.props.focus[0] === 'United Kingdom' && oldmap.props.places.length === 1 && oldmap.props.places[0].name === 'Pudding Lane', `${JSON.stringify(oldmap?.props)} A map must drop (0, 0) places and use a country the map knows`);
+      expect(mapped.filter(s => s.type === 'interior').length === 1, `${mapped.map(s => s.type).join(', ')} The same room and characters must not repeat`);
       expect(portraits[0]?.props.role === 'elder' && portraits[1]?.props.role === 'ruler', `${JSON.stringify(portraits.map(p => p.props))} A mayor must not wear the ruler crown; a king keeps it`);
 
       // Full render through the mock CLI: manifest paths come back absolute.
