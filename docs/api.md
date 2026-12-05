@@ -1,6 +1,6 @@
 # HTTP API
 
-The dashboard server exposes an HTTP API on the same port, `http://localhost:3456` by default. It listens on `127.0.0.1` unless you set `HOST`. When `API_KEY` is set in `.env`, every request that changes something must send it in the `x-api-key` header.
+The dashboard server exposes an HTTP API on the same port, `http://localhost:3456` by default. It listens on `127.0.0.1` unless you set `HOST`. Non-loopback mutating requests require `API_KEY` in `.env` (sent in the `x-api-key` header). Scope any route to a specific channel workspace by sending `x-workspace-id: <workspaceId>` (or `?workspace=<workspaceId>` on media/SSE GET routes); unknown workspace IDs fail closed with `404`.
 
 ## Common requests
 
@@ -92,8 +92,16 @@ curl -X POST http://localhost:3456/api/content/:contentId/approve \
 
 | Method | Route | Purpose |
 | --- | --- | --- |
-| GET | `/health` | Health check |
-| GET | `/api/dashboard` | Data behind the dashboard |
+| GET | `/health` | Health check and active workspace count |
+| GET | `/api/events` | Server-Sent Events stream (`job_updated`, `notification`, `refresh`, `portfolio_updated`) |
+| GET | `/api/dashboard` | Data behind the dashboard (scoped to `x-workspace-id` or active workspace) |
+| GET, POST | `/api/workspaces` | List channel workspaces, or create a new isolated workspace |
+| GET | `/api/workspaces/portfolio` | Cross-channel portfolio health, gates, budgets, and comparison metrics |
+| POST | `/api/workspaces/:workspaceId/select` | Set the default active workspace |
+| PATCH | `/api/workspaces/:workspaceId` | Rename a workspace or toggle strict credential isolation |
+| PUT | `/api/workspaces/:workspaceId/credentials` | Save dedicated credentials for a workspace (returns redacted status only) |
+| POST | `/api/workspaces/:workspaceId/automation/:action` | `pause` or `resume` scheduled automation for one workspace |
+| POST | `/api/workspaces/:workspaceId/archive` | Safely archive a non-default workspace while preserving its DB on disk |
 | GET | `/schedule` | Publishing schedule |
 | GET | `/analytics` | Analytics summary |
 | GET | `/api/analytics/channel` | Whole-channel YouTube snapshot |

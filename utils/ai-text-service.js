@@ -94,17 +94,19 @@ const PROVIDERS = {
 };
 
 class AITextService {
-  constructor(credentials = {}) {
+  constructor(credentials = {}, options = {}) {
     this.logger = new Logger('AITextService');
     this.client = null;
     this.gemini = null;
     this.model = null;
+    this.defaultModel = null;
     this.providerName = null;
+    const allowEnv = options.allowEnvFallback !== false;
 
-    this._init(credentials);
+    this._init(credentials || {}, allowEnv);
   }
 
-  _init(credentials) {
+  _init(credentials, allowEnv = true) {
     const provider = credentials.aiProvider?.provider;
     const apiKey = credentials.aiProvider?.apiKey;
     const model = credentials.aiProvider?.model;
@@ -112,11 +114,11 @@ class AITextService {
 
     if (provider && PROVIDERS[provider] && (apiKey || PROVIDERS[provider].local)) {
       const preset = PROVIDERS[provider];
-      const effectiveBaseURL = customBaseURL || (preset.baseURLEnvKey ? process.env[preset.baseURLEnvKey] : null) || preset.baseURL;
+      const effectiveBaseURL = customBaseURL || (allowEnv && preset.baseURLEnvKey ? process.env[preset.baseURLEnvKey] : null) || preset.baseURL;
       return this._initOpenAICompatible(
         { ...preset, baseURL: effectiveBaseURL },
         apiKey || (preset.local ? 'local-no-key' : ''),
-        model || process.env.AI_MODEL
+        model || (allowEnv ? process.env.AI_MODEL : null)
       );
     }
 
@@ -124,28 +126,36 @@ class AITextService {
       return this._initOpenAICompatible(
         PROVIDERS.openai,
         credentials.openai.apiKey,
-        credentials.openai.model || process.env.OPENAI_MODEL || process.env.AI_MODEL
+        credentials.openai.model || (allowEnv ? (process.env.OPENAI_MODEL || process.env.AI_MODEL) : null)
       );
     }
 
-    for (const [id, preset] of Object.entries(PROVIDERS)) {
-      const envVal = process.env[preset.envKey];
-      const localBaseVal = preset.local && preset.baseURLEnvKey ? process.env[preset.baseURLEnvKey] : null;
-      if (envVal || localBaseVal) {
-        const effectiveBaseURL = localBaseVal || preset.baseURL;
-        const effectiveKey = preset.local ? (process.env.LOCAL_LLM_API_KEY || 'local-no-key') : envVal;
-        const envModel =
-          (id === 'openai' ? process.env.OPENAI_MODEL : null) ||
-          (id === 'ollama' ? process.env.OLLAMA_MODEL : null) ||
-          (id === 'local_llm' ? process.env.LOCAL_LLM_MODEL : null) ||
-          process.env.AI_MODEL;
-        return this._initOpenAICompatible({ ...preset, baseURL: effectiveBaseURL }, effectiveKey, envModel);
-      }
+    if (credentials.gemini?.apiKey) {
+      return this._initGemini(
+        credentials.gemini.apiKey,
+        credentials.gemini.model || (allowEnv ? (process.env.GEMINI_MODEL || process.env.AI_MODEL) : null)
+      );
     }
 
-    const geminiKey = credentials.gemini?.apiKey || process.env.GEMINI_API_KEY;
-    if (geminiKey) {
-      return this._initGemini(geminiKey, credentials.gemini?.model || process.env.GEMINI_MODEL || process.env.AI_MODEL);
+    if (allowEnv) {
+      for (const [id, preset] of Object.entries(PROVIDERS)) {
+        const envVal = process.env[preset.envKey];
+        const localBaseVal = preset.local && preset.baseURLEnvKey ? process.env[preset.baseURLEnvKey] : null;
+        if (envVal || localBaseVal) {
+          const effectiveBaseURL = localBaseVal || preset.baseURL;
+          const effectiveKey = preset.local ? (process.env.LOCAL_LLM_API_KEY || 'local-no-key') : envVal;
+          const envModel =
+            (id === 'openai' ? process.env.OPENAI_MODEL : null) ||
+            (id === 'ollama' ? process.env.OLLAMA_MODEL : null) ||
+            (id === 'local_llm' ? process.env.LOCAL_LLM_MODEL : null) ||
+            process.env.AI_MODEL;
+          return this._initOpenAICompatible({ ...preset, baseURL: effectiveBaseURL }, effectiveKey, envModel);
+        }
+      }
+
+      if (process.env.GEMINI_API_KEY) {
+        return this._initGemini(process.env.GEMINI_API_KEY, process.env.GEMINI_MODEL || process.env.AI_MODEL);
+      }
     }
 
     this.logger.warn('No AI text provider configured — text generation unavailable');
@@ -153,7 +163,8 @@ class AITextService {
 
   _initOpenAICompatible(preset, apiKey, model) {
     this.client = new OpenAI({ apiKey, baseURL: preset.baseURL });
-    this.model = model || preset.defaultModel;
+    this.defaultModel = model || preset.defaultModel;
+    this.model = this.defaultModel;
     this.providerName = preset.name;
     this.logger.info(`${preset.name} initialized (model: ${this.model})`);
   }
@@ -162,12 +173,19 @@ class AITextService {
     try {
       const { GoogleGenAI } = require('@google/genai');
       this.gemini = new GoogleGenAI({ apiKey });
-      this.model = model || GEMINI_DEFAULT_MODEL;
+      this.defaultModel = model || GEMINI_DEFAULT_MODEL;
+      this.model = this.defaultModel;
       this.providerName = 'Google Gemini';
       this.logger.info(`Gemini initialized (model: ${this.model})`);
     } catch (error) {
       this.logger.error('Failed to initialize Gemini:', error.message);
     }
+  }
+
+  setModelOverride(model) {
+    const trimmed = String(model || '').trim();
+    this.model = trimmed || this.defaultModel || this.model;
+    return this.model;
   }
 
   async generateText(prompt, options = {}) {

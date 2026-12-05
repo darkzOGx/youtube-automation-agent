@@ -2,7 +2,7 @@
 
 **The open-source AI agent that runs a YouTube channel end to end, with you approving every video before it goes out.**
 
-It spots outlier topics, ingests URLs or GitHub repos, writes scripts, generates narration and visuals, assembles real MP4s with kinetic captions and motion, dubs into 10 languages, exports multi-platform distribution packs, schedules approved videos, and learns from analytics and comments. It runs on your own machine with your own API keys—or 100% locally with Ollama and local TTS.
+It runs one channel—or an isolated portfolio of channels—end to end: spots outlier topics, ingests URLs or GitHub repos, writes scripts, generates narration and visuals, masters real MP4s to `-14 LUFS` broadcast loudness with kinetic captions and motion, dubs into 10 languages, exports multi-platform distribution packs, schedules approved videos, and learns from analytics and comments. It runs on your own machine with your own API keys—or 100% locally with Ollama and local TTS.
 
 [![CI](https://github.com/darkzOGx/youtube-automation-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/darkzOGx/youtube-automation-agent/actions/workflows/ci.yml)
 [![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -11,8 +11,12 @@ It spots outlier topics, ingests URLs or GitHub repos, writes scripts, generates
 
 ## What's New
 
-### Latest Patch Notes
+### Latest Release (`v3.0.0`)
 
+- **Multi-Channel Command Center & Isolated Workspaces**
+  - Manage multiple YouTube channels from one console (`Multi-channel` portfolio view + topbar channel switcher + `/api/workspaces/*`). Each channel gets its own isolated SQLite database, `0600` credential/OAuth store, media directories, readiness/approval/budget gates, and non-shared learning evidence—adopting existing single-channel setups into the `default` workspace with zero data loss.
+- **Broadcast `-14 LUFS` Audio Mastering, Pronunciation Lexicon, TTS Fallback & Live SSE**
+  - Masters long-form videos, auto-ducked music mixes, vertical Shorts, and 10-language dubs to `-14 LUFS` (`loudnorm=I=-14:TP=-1.5:LRA=11`), applies a spoken-only **Pronunciation Lexicon** before TTS while keeping captions intact, falls back automatically across configured real TTS providers, streams live progress over Server-Sent Events (`/api/events`), and exposes every audio/caption/motion control directly in **Channel setup**.
 - **Kinetic Captions, Ken Burns Motion, Stock B-Roll & Auto-Ducked Music**
   - Added animated word-by-word `.ass` captions (`kinetic-pop`, `karaoke-bold`, `clean-bottom`, `classic-srt`) with active-word highlighting for Shorts and videos, paired with standard `.srt` tracks.
   - Upgraded free local video rendering with FFmpeg `zoompan` Ken Burns motion and varied `xfade` transitions (`VIDEO_MOTION_EFFECT=kenburns`).
@@ -69,7 +73,7 @@ npm install
 npm run demo
 ```
 
-Opens `http://localhost:3456` on an isolated temporary sandbox database so you can click through Review Studio, Outlier Radar, YouTube Feed Simulator, Run Receipts, Multi-Platform Export Packs, and Localization & Dubbing Studio immediately (publishing is disabled in demo mode).
+Opens `http://localhost:3456` on an isolated temporary sandbox database so you can click through the Multi-Channel Command Center, Review Studio, Outlier Radar, YouTube Feed Simulator, Run Receipts, Multi-Platform Export Packs, and Localization & Dubbing Studio immediately (publishing is disabled in demo mode).
 
 ### Option B: Generate real MP4s locally (Step 1 — no Google Cloud Console required)
 
@@ -140,6 +144,7 @@ Ask your coding agent: *"Ingest this GitHub release URL, build a video draft + 3
 Each item links to its walkthrough in the [feature guide](docs/features.md).
 
 **Plan**
+- [Multi-Channel Command Center](docs/features.md#multi-channel-command-center): run multiple channels from isolated workspaces (separate SQLite DBs, OAuth tokens, budgets, approvals, and learnings) with a portfolio comparison view and per-channel automation controls.
 - [Autonomous Channel Operator](docs/features.md#autonomous-channel-operator): give it an objective, audience, content pillars, cadence, and limits. It researches trends and competitors, builds an evidence-labeled plan, and sends each video through production.
 - [Content Opportunity Radar (Outlier Finder)](docs/features.md#content-opportunity-radar-outlier-finder): surfaces competitor outlier videos (2.5x–10x above channel median), audience-requested topics, and search demand with transparent scoring and an explicit approval gate before planning.
 - [Viral Channel Recipes & URL/GitHub Ingest](docs/features.md#viral-channel-recipes--url--github-repo-ingest): start from 5 built-in niche recipes or drop any public GitHub repo, release note, or blog post URL to generate a structured video + 3 Shorts with source provenance.
@@ -148,7 +153,7 @@ Each item links to its walkthrough in the [feature guide](docs/features.md).
 **Produce**
 - [Production readiness](docs/features.md#production-readiness): a verified check of every provider, your channel, and video assembly before anything runs on its own. Paid image and video probes are separate opt-ins.
 - [Resumable generation](docs/features.md#resumable-generation): every stage is checkpointed, so a crash or timeout resumes where it stopped instead of starting over.
-- [Kinetic Captions, Stock B-Roll, Motion & Auto-Ducked Music](docs/features.md#kinetic-captions-stock-b-roll-motion--auto-ducked-music): word-by-word animated `.ass` captions (`kinetic-pop`, `karaoke-bold`), FFmpeg Ken Burns motion + transitions, free Pexels/Pixabay B-roll with license provenance, and `sidechaincompress` auto-ducked music beds.
+- [Kinetic Captions, Stock B-Roll, Motion & `-14 LUFS` Mastering](docs/features.md#kinetic-captions-stock-b-roll-motion--auto-ducked-music): word-by-word animated `.ass` captions (`kinetic-pop`, `karaoke-bold`), FFmpeg Ken Burns motion + transitions, free Pexels/Pixabay B-roll with license provenance, `sidechaincompress` auto-ducked music beds, `-14 LUFS` loudness normalization, and a spoken-only pronunciation lexicon.
 - [AI video generation](docs/features.md#ai-video-generation): local Ken Burns motion video by default; Seedance 2.5, MiniMax H3, Gemini Omni 1.2 Flash, Kling 4.0, or Wan 3.0 for real clips, with a cap on paid seconds.
 - [Shorts Repurposing Studio](docs/features.md#shorts-repurposing-studio): turn an approved video into three 9:16 Short drafts with burned-in kinetic captions, reusing existing media so no new generation credits are spent.
 - [Localization & Dubbing Studio](docs/features.md#localization--dubbing-studio): translate and dub into 10 global languages (Spanish, Hindi, Portuguese, French, German, Arabic, Japanese, Korean, Indonesian, Italian) with scene-aligned captions, dubbed MP4 exports, separate per-language approval, and YouTube metadata/caption publishing.
@@ -173,7 +178,7 @@ Each item links to its walkthrough in the [feature guide](docs/features.md).
 One key—or **zero keys** with Ollama + Kokoro/Edge-TTS—gets you started. Pick a text provider in `npm run walkthrough` or `.env`:
 
 - **Text:** Google Gemini (Gemini 4 Hydrogen, 4 Neon, 4 Carbon, 3.8 Flash), OpenAI (GPT-6.2 Sol, 6.2 Astra, 6.1 Terra, 6 Luna), OpenRouter (400+ models, including Anthropic Claude Fable 5.2 and Sonnet 5.5), Kimi (K3.1 Pro, K3), MiMo (V2.6 Pro, V2.6 Flash), GLM (GLM-5.3, 5.3 Flash, 5.3 Prime), DeepSeek (V4.1 Flash, V4 Pro), MiniMax (M3.1 Flash, M3), **Ollama** (`llama3.3`, `qwen2.5:14b`, `gemma3`, 100% local), or **LM Studio / vLLM** (`LOCAL_LLM_BASE_URL`).
-- **Narration:** ElevenLabs (Eleven v4), OpenAI (`gpt-4o-mini-tts`), Gemini (`gemini-3.8-flash-tts`), **Kokoro / Local OpenAI-compatible TTS** (`KOKORO_TTS_URL`), **Edge-TTS** (`EDGE_TTS_VOICE`), or **Piper** (`PIPER_MODEL_PATH`). A video without working narration can't be approved.
+- **Narration:** Ordered automatic fallback across ElevenLabs (Eleven v4), Gemini (`gemini-3.8-flash-tts`), OpenAI (`gpt-4o-mini-tts`), **Kokoro / Local OpenAI-compatible TTS** (`KOKORO_TTS_URL`), **Edge-TTS** (`EDGE_TTS_VOICE`), or **Piper** (`PIPER_MODEL_PATH`). A video without working narration can't be approved.
 - **Images & Stock B-Roll:** OpenAI (GPT Image 2.6 Flare/Sunburst), Gemini (Gemini 3.1 Flash Image / Nano Banana 2), or free **Pexels / Pixabay** stock B-roll (`PEXELS_API_KEY` / `PIXABAY_API_KEY`).
 - **Video:** Free local Ken Burns motion video by default. Choose ByteDance Seedance 2.5, MiniMax H3, Google Gemini Omni 1.2 Flash, Kuaishou Kling 4.0, or Alibaba Wan 3.0 for generated clips with a paid-seconds cap; if a provider fails, the video falls back cleanly.
 

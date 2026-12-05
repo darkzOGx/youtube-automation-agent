@@ -4,6 +4,11 @@ const path = require('path');
 const { Logger } = require('./logger');
 const { runFFmpeg } = require('./ffmpeg');
 const { writeCaptionArtifacts, isValidCaptionStyle } = require('./kinetic-captions-service');
+const {
+  isLoudnormEnabled,
+  buildLoudnormFilter,
+  extractProtectedTerms
+} = require('./audio-mastering-service');
 
 const SUPPORTED_LANGUAGES = [
   { code: 'es', name: 'Spanish', nativeName: 'Español' },
@@ -116,10 +121,14 @@ class LocalizationDubbingService {
       throw error;
     }
 
+    const storedSettings = this.db?.getAllSettings ? await this.db.getAllSettings() : {};
+    const protectedTerms = extractProtectedTerms(process.env.PRONUNCIATION_LEXICON || storedSettings.pronunciation_lexicon || '');
+
     const prompt = [
       `Translate the following YouTube video package accurately into ${language.name} (${language.code}).`,
       'Rules:',
       '- Preserve proper nouns, brand/product names, numbers, factual claims, and synthetic-media disclosures verbatim in meaning.',
+      ...(protectedTerms.length ? [`- Keep these exact channel/technical terms intact: ${protectedTerms.join(', ')}.`] : []),
       '- Match each scene length closely so dubbed narration stays aligned with the visual scene duration.',
       '- Do NOT invent claims, links, or calls to action that are not in the source.',
       '- Return STRICT JSON only with keys: translatedTitle (<= 100 chars), translatedDescription, translatedTags (array of strings), scenes (array of { sceneId, translatedText }).',
@@ -225,10 +234,13 @@ class LocalizationDubbingService {
             dubbedAudioPath = generatedAudio;
             const sourceVideo = bundle.assets?.finalVideo?.path;
             if (sourceVideo && !bundle.assets?.finalVideo?.simulated && fsSync.existsSync(sourceVideo)) {
+              const storedSettings = this.db?.getAllSettings ? await this.db.getAllSettings() : {};
+              const applyLoudnorm = isLoudnormEnabled(storedSettings, input);
               const videoOut = path.join(dir, `dubbed_${language.code}.mp4`);
               await this.runFFmpeg([
                 '-y', '-i', sourceVideo, '-i', dubbedAudioPath,
                 '-map', '0:v:0', '-map', '1:a:0',
+                ...(applyLoudnorm ? ['-af', buildLoudnormFilter(input)] : []),
                 '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-shortest', videoOut
               ]);
               await this.runFFmpeg(['-v', 'error', '-i', videoOut, '-f', 'null', '-']);

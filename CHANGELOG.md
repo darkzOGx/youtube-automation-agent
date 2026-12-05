@@ -1,5 +1,20 @@
 # Changelog
 
+## v3.0.0 — 2026-12-04
+
+- Added a **Multi-Channel Command Center** (`ChannelWorkspaceManager`, `/api/workspaces/*`, `x-workspace-id` request/background-job routing via `AsyncLocalStorage`): physically isolated per-channel SQLite databases, owner-only (`0600`) credential and OAuth stores, asset directories, fail-closed approval/readiness/budget gates, and non-shared learning evidence
+- Losslessly adopts existing single-channel data (`data/youtube_automation.db` and `config/`) as the `default` workspace while preserving interrupted generation checkpoints, resumable runs, and idempotent publish schedules
+- Added a topbar **Channel Switcher** (per-tab `sessionStorage` safety), a **Multi-channel** portfolio overview with cross-channel comparison and per-channel automation pause/resume, and safe workspace archiving
+- Added **Broadcast Audio Mastering** (`loudnorm=I=-14:TP=-1.5:LRA=11` EBU R128 / YouTube `-14 LUFS` target) across long-form assembly, auto-ducked background music mixes, vertical Shorts rendering, and 10-language dubbed MP4 exports
+- Added a spoken-only **Pronunciation Lexicon** (`term = spoken pronunciation`) applied before TTS synthesis without altering visible `.ass`/`.srt` captions or scripts, while protecting channel/brand nouns across 10-language translations
+- Added ordered multi-provider **TTS fallback** (`ElevenLabs → Gemini → OpenAI → Kokoro Local → Edge-TTS → Piper` with explicit provider/voice overrides), added actionable remediation ahead of OpenAI's January 2027 legacy HTTP TTS retirement, and removed the dead Azure Speech capability false positive
+- Surfaced studio media controls in **Channel setup** (AI text model override, TTS provider and voice, default caption style, local motion effect, stock B-roll toggle, background music path & ducking volume, `-14 LUFS` loudness toggle, and pronunciation lexicon)
+- Added real-time **Server-Sent Events** (`GET /api/events`) for instant job stage, notification, and portfolio updates in the dashboard with automatic polling fallback
+- Shipped **Content Opportunity Radar (Outlier Finder)** (`2.5x–10x` competitor outlier multipliers, audience-request mining, transparent evidence scoring, and approval-gated Operator planning) and **Localization & Dubbing Studio** (10 languages, scene-aligned `.srt`/`.ass` captions, zero-extra-video-spend dubbed MP4s, separate per-language approval, and YouTube metadata/caption publishing)
+- Shipped **Kinetic Captions** (`kinetic-pop`, `karaoke-bold`, `clean-bottom`, `classic-srt`), **Ken Burns** `zoompan` motion + `xfade` transitions, free **Pexels & Pixabay** stock B-roll with Evidence Desk license provenance, and `sidechaincompress` auto-ducked music beds
+- Shipped the **100% Free Local Stack** (**Ollama**, **LM Studio / vLLM**, **Kokoro**, **Edge-TTS**, **Piper**), **Local Studio Mode** (fixed startup without YouTube OAuth), **Interactive Demo Sandbox** (`npm run demo`), `Dockerfile` + loopback-safe `docker-compose.yml`, `npx youtube-automation-agent` CLI, JSON-RPC 2.0 **MCP Server** (`mcp/server.js`), **URL / GitHub Repo Ingest**, **5 Viral Channel Recipes**, **YouTube Feed Simulator**, **1200×630 SVG Run Receipts**, and **Multi-Platform Export Packs**
+- Enforced `API_KEY` fail-closed protection on non-loopback mutating requests, updated ESLint ignores, and removed four unused runtime dependencies (`microsoft-cognitiveservices-speech-sdk`, `@google-cloud/local-auth`, `form-data`, `moment`)
+
 ## v2.12.0 — 2026-11-19
 
 - Refreshed provider defaults and selectors to the latest November 2026 models: Google Gemini 4 Hydrogen (default, free tier) plus Gemini 4 Neon and Carbon, OpenAI GPT-6.2 Sol (with GPT-6.2 Astra, GPT-6.1 Terra, and GPT-6 Luna), Anthropic Claude Fable 5.2 and Sonnet 5.5 via OpenRouter, Kimi K3.1 Pro, MiMo V2.6 (with ultraspeed), GLM-5.3 Prime/Flash, DeepSeek V4.1 Flash/V4 Pro, MiniMax M3.1 Flash, ElevenLabs Eleven v4 TTS, OpenAI GPT Image 2.6 Flare/Sunburst, Google Gemini Omni 1.2 Flash (up to 15s), Kling 4.0 (up to 30s), and Alibaba Wan 3.0 (`wan3.0-video`, up to 30s)

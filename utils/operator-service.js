@@ -3,9 +3,10 @@ const axios = require('axios');
 const { Logger } = require('./logger');
 
 class OperatorService {
-  constructor(db) {
+  constructor(db, options = {}) {
     this.db = db;
-    this.logger = new Logger('OperatorService');
+    this.onNotify = typeof options.onNotify === 'function' ? options.onNotify : null;
+    this.logger = options.logger || new Logger('OperatorService');
   }
 
   async runQualityChecks(production, profile = {}) {
@@ -162,6 +163,13 @@ class OperatorService {
     if (enabled === 'false') return null;
 
     const id = await this.db.createNotification(notification);
+    if (this.onNotify) {
+      try {
+        this.onNotify({ id, ...notification });
+      } catch (_error) {
+        // non-blocking SSE callback
+      }
+    }
     const webhookUrl = process.env.NOTIFICATION_WEBHOOK_URL;
     if (webhookUrl) {
       try {

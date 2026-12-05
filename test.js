@@ -7,6 +7,8 @@ const chalk = require('chalk');
 const path = require('path');
 const { ProductionReadinessService } = require('./utils/production-readiness-service');
 const { normalizeTags, validateYouTubeMetadata } = require('./utils/youtube-metadata-validator');
+const { getPolishAndAudioSuites } = require('./tests/polish-and-audio.test');
+const { getMultiChannelSuites } = require('./tests/multi-channel-workspaces.test');
 
 class SystemTest {
   constructor() {
@@ -75,7 +77,9 @@ class SystemTest {
       { name: 'MCP Server Protocol & Tools', test: () => this.testMCPServer() },
       { name: 'Content Opportunity Radar (Outlier Finder)', test: () => this.testOpportunityRadar() },
       { name: 'Localization & Dubbing Studio', test: () => this.testLocalizationDubbingStudio() },
-      { name: 'Feed Simulator, Run Receipts, CLI & Demo Mode', test: () => this.testFeedSimulatorReceiptsAndDemo() }
+      { name: 'Feed Simulator, Run Receipts, CLI & Demo Mode', test: () => this.testFeedSimulatorReceiptsAndDemo() },
+      ...getPolishAndAudioSuites(),
+      ...getMultiChannelSuites()
     ];
 
     let passed = 0;
@@ -4462,7 +4466,7 @@ class SystemTest {
         await new Promise(resolve => server.close(resolve));
       }
     } finally {
-      await agent.db?.close().catch(() => {});
+      await agent.shutdown();
       if (agent.demoAssetsDir) {
         const fs = require('fs').promises;
         await fs.rm(path.dirname(agent.demoAssetsDir), { recursive: true, force: true }).catch(() => {});

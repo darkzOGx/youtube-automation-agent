@@ -2,6 +2,7 @@
 
 Detailed walkthroughs of each part of YouTube Automation Agent. For installation and configuration, start with the [README](../README.md).
 
+- [Multi-Channel Command Center](#multi-channel-command-center)
 - [Production readiness](#production-readiness)
 - [Autonomous Channel Operator](#autonomous-channel-operator)
 - [Resumable generation](#resumable-generation)
@@ -19,6 +20,12 @@ Detailed walkthroughs of each part of YouTube Automation Agent. For installation
 - [Activation measurement and privacy](#activation-measurement-and-privacy)
 
 Review Studio, mentioned throughout, is the **Content review** panel for each video.
+
+## Multi-Channel Command Center
+
+Open **Multi-channel** in the sidebar (or switch channels from the topbar workspace selector) to operate multiple channels without cross-channel leakage. Existing single-channel installations are automatically adopted in-place as the `default` workspace with all productions, checkpoints, schedules, and credentials intact.
+
+Each additional channel workspace gets its own SQLite database (`data/workspaces/<id>/youtube_automation.db`), private `0600` credential and OAuth token files (`config/workspaces/<id>/`), isolated media directories, independent readiness/approval/monthly-budget gates, and separate learning baselines. Enable **Strict key isolation** when creating a workspace if it must not inherit global `.env` AI keys; YouTube OAuth credentials and tokens are always strictly isolated per channel. Requests and background jobs bind to their target workspace via `x-workspace-id` (stored per browser tab in `sessionStorage`), and unknown workspace IDs fail closed with `404`.
 
 ## Production readiness
 
@@ -149,7 +156,8 @@ Each language package preserves proper nouns, factual claims, scene timing, synt
 - **Kinetic word-by-word captions:** Choose `kinetic-pop` (Shorts active-word gold pop-in), `karaoke-bold`, `clean-bottom`, or `classic-srt` when proposing or editing Shorts and videos. Both `.srt` and animated `.ass` files are generated and burned via FFmpeg.
 - **Ken Burns motion & transitions:** Local slideshow assembly applies smooth FFmpeg `zoompan` Ken Burns motion and varied `xfade` transitions (`VIDEO_MOTION_EFFECT=kenburns`, or `static` for fixed crossfades).
 - **Free stock B-roll:** Configure `PEXELS_API_KEY` or `PIXABAY_API_KEY` to fetch cached stock video/photo clips with automatic Evidence Desk license provenance.
-- **Auto-ducked music bed:** Set `BGM_TRACK_PATH` to loop royalty-free background music mixed under narration with FFmpeg `sidechaincompress` ducking.
+- **Auto-ducked music bed & `-14 LUFS` broadcast mastering:** Set `BGM_TRACK_PATH` (or configure it in **Channel setup**) to loop royalty-free background music mixed under narration with FFmpeg `sidechaincompress` ducking, mastered to `-14 LUFS` (`loudnorm=I=-14:TP=-1.5:LRA=11`) across long-form videos, Shorts, and dubbed MP4s.
+- **Spoken-only pronunciation lexicon & ordered TTS fallback:** Define `term = spoken pronunciation` rules in **Channel setup** so TTS pronounces technical/brand terms accurately while visible `.ass`/`.srt` captions and translated proper nouns stay untouched. If a primary TTS provider fails, synthesis falls back automatically across remaining configured real TTS providers.
 
 ## Viral Channel Recipes & URL / GitHub Repo Ingest
 

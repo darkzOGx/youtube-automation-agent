@@ -25,13 +25,13 @@ Anthropic Claude is available through OpenRouter (`anthropic/claude-fable-5.2`, 
 
 ## Narration and images
 
-- **Narration** uses the first configured provider in this order:
+- **Narration** tries configured real providers with automatic fallback (or starts with your chosen provider in **Channel setup** / `TTS_PROVIDER`):
   1. **ElevenLabs** — `eleven_v4` by default (override with `ELEVENLABS_TTS_MODEL`, e.g., `eleven_v4_turbo` or `eleven_v3`; requires `ELEVENLABS_API_KEY` and `ELEVENLABS_VOICE_ID`).
-  2. **OpenAI** — `gpt-4o-mini-tts` (note: OpenAI has scheduled legacy HTTP TTS models for retirement in January 2027; prefer ElevenLabs or Gemini for new setups).
-  3. **Gemini** — `gemini-3.8-flash-tts` by default (override with `GEMINI_TTS_MODEL`, e.g., `gemini-3.8-flash-lite-tts`, and `GEMINI_TTS_VOICE`).
+  2. **Gemini** — `gemini-3.8-flash-tts` by default (override with `GEMINI_TTS_MODEL`, e.g., `gemini-3.8-flash-lite-tts`, and `GEMINI_TTS_VOICE`).
+  3. **OpenAI** — `gpt-4o-mini-tts` (override with `OPENAI_TTS_MODEL`; note: OpenAI has scheduled legacy HTTP TTS models for retirement in January 2027—automatic fallback switches to Gemini or local TTS when configured).
   4. **Local OpenAI-Compatible TTS (Kokoro / OpenedAI Speech / Speaches)** — set `KOKORO_TTS_URL` or `LOCAL_TTS_URL` (plus optional `LOCAL_TTS_VOICE`, `LOCAL_TTS_MODEL`; set `TTS_PROVIDER=local` to prefer local TTS even when cloud keys are present). Zero cloud API cost.
   5. **Edge-TTS / Piper CLI** — set `EDGE_TTS_VOICE` (e.g. `en-US-AndrewNeural`) or `PIPER_MODEL_PATH` for free local narration.
-  A video without working narration can't be approved.
+  A video without working narration can't be approved. Narration, ducked music beds, Shorts, and dubbed exports are mastered to `-14 LUFS` (`AUDIO_LOUDNORM=true` by default), and spoken-only rules in **Channel setup → Pronunciation lexicon** (`PRONUNCIATION_LEXICON`) rewrite TTS synthesis without changing visible captions.
 - **Images & Free Stock B-Roll** use OpenAI (`gpt-image-2.6-flare` by default; override with `OPENAI_IMAGE_MODEL=gpt-image-2.6-sunburst` for higher consistency) and Gemini (`gemini-3.1-flash-image` / Nano Banana 2, which needs billing enabled; override with `GEMINI_IMAGE_MODEL`, e.g., `gemini-3.1-pro-image` or `gemini-3.1-flash-lite-image`), each falling back to the other. Set `PEXELS_API_KEY` or `PIXABAY_API_KEY` to pull cached, commercially free stock video/photo B-roll with automatic Evidence Desk license provenance. With neither, slides use Ken Burns motion (`VIDEO_MOTION_EFFECT=kenburns`) over gradient backgrounds and thumbnails come from the built-in designer.
 - **Auto-Ducked Background Music** — set `BGM_TRACK_PATH` (and optional `BGM_VOLUME`, default `0.16`) to loop a royalty-free music bed mixed cleanly under narration with FFmpeg `sidechaincompress` auto-ducking.
 

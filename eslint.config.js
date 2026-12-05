@@ -4,6 +4,7 @@ module.exports = [
   {
     ignores: [
       'node_modules/**',
+      '.claude/**',
       'coverage/**',
       'logs/**',
       'temp/**',
@@ -14,7 +15,12 @@ module.exports = [
       'data/captions/**',
       'data/scripts/**',
       'data/videos/**',
-      'data/thumbnails/**'
+      'data/thumbnails/**',
+      'data/shorts/**',
+      'data/exports/**',
+      'data/localizations/**',
+      'data/stock-cache/**',
+      'data/workspaces/**'
     ]
   },
   js.configs.recommended,
@@ -30,9 +36,11 @@ module.exports = [
         clearInterval: 'readonly',
         confirm: 'readonly',
         console: 'readonly',
+        EventSource: 'readonly',
         fetch: 'readonly',
         FormData: 'readonly',
         localStorage: 'readonly',
+        sessionStorage: 'readonly',
         location: 'readonly',
         module: 'readonly',
         process: 'readonly',

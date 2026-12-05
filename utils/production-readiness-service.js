@@ -146,7 +146,7 @@ class ProductionReadinessService {
 
   async probeImage(tempDir, includePaidMedia) {
     if (this.probes.image) return this.probes.image({ tempDir, includePaidMedia });
-    const generator = new AIVideoGenerator(this.credentialManager.credentials || {});
+    const generator = new AIVideoGenerator(this.credentialManager.credentials || {}, { db: this.db });
     if (!generator.openai && !generator.gemini) {
       return { status: 'warning', message: 'No AI image provider is configured; gradient visuals will be used.', remediation: 'Configure OpenAI or Gemini image access if generated visuals are required.' };
     }
@@ -162,7 +162,7 @@ class ProductionReadinessService {
 
   async probeNarration(tempDir) {
     if (this.probes.narration) return this.probes.narration({ tempDir });
-    const generator = new AIVideoGenerator(this.credentialManager.credentials || {});
+    const generator = new AIVideoGenerator(this.credentialManager.credentials || {}, { db: this.db });
     const outputPath = path.join(tempDir, 'readiness-narration.mp3');
     const resultPath = await generator.generateTTSAudio('Production readiness audio check.', outputPath);
     if (path.extname(resultPath).toLowerCase() === '.info') throw new Error('No live narration provider is available; the pipeline returned a simulation');

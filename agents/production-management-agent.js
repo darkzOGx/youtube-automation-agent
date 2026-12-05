@@ -5,9 +5,10 @@ const { AIVideoGenerator } = require('../utils/ai-video-generator');
 const { SceneRepairService } = require('../utils/scene-repair-service');
 
 class ProductionManagementAgent {
-  constructor(db, credentials) {
+  constructor(db, credentials, options = {}) {
     this.db = db;
     this.credentials = credentials;
+    this.dataRoot = options.dataRoot || path.join(__dirname, '..', 'data');
     this.logger = new Logger('ProductionManagement');
     this.pipeline = [];
     this.assets = new Map();
@@ -22,19 +23,17 @@ class ProductionManagementAgent {
     return true;
   }
 
-  async setupDirectories() {
-    const dirs = [
-      'data/production',
-      'data/assets',
-      'data/videos',
-      'data/audio',
-      'data/scripts',
-      'temp/processing'
-    ];
+  resolveDataRoot() {
+    return this.dataRoot || path.join(__dirname, '..', 'data');
+  }
 
-    for (const dir of dirs) {
-      await fs.mkdir(path.join(__dirname, '..', dir), { recursive: true });
+  async setupDirectories() {
+    const root = this.resolveDataRoot();
+    const subdirs = ['production', 'assets', 'videos', 'audio', 'scripts', 'captions'];
+    for (const sub of subdirs) {
+      await fs.mkdir(path.join(root, sub), { recursive: true });
     }
+    await fs.mkdir(path.join(__dirname, '..', 'temp', 'processing'), { recursive: true });
   }
 
   async loadPipeline() {
@@ -50,7 +49,7 @@ class ProductionManagementAgent {
     try {
       this.logger.info('Processing content for production...');
       
-      const { strategy, script, thumbnail, seo, jobId = null } = contentData;
+      const { strategy, script, thumbnail, seo, jobId = null, captionStyle = null, motionEffect = null } = contentData;
       
       // Create production entry
       const productionId = this.generateProductionId();
@@ -84,6 +83,8 @@ class ProductionManagementAgent {
         createdAt: new Date().toISOString()
       };
       productionData.jobId = jobId;
+      productionData.captionStyle = captionStyle;
+      productionData.motionEffect = motionEffect;
       
       // Add to pipeline
       this.pipeline.push(productionData);
@@ -134,7 +135,7 @@ class ProductionManagementAgent {
   }
 
   async processScript(script) {
-    const scriptPath = path.join(__dirname, '..', 'data', 'scripts', `${Date.now()}_script.json`);
+    const scriptPath = path.join(this.dataRoot || path.join(__dirname, '..', 'data'), 'scripts', `${Date.now()}_script.json`);
     
     // Create formatted script for TTS
     const ttsScript = this.formatScriptForTTS(script);
@@ -241,7 +242,7 @@ class ProductionManagementAgent {
 
     // Fallback to original processing
     const productionThumbnailPath = path.join(
-      __dirname, '..', 'data', 'assets',
+      this.dataRoot || path.join(__dirname, '..', 'data'), 'assets',
       `thumbnail_${Date.now()}.jpg`
     );
 
@@ -433,7 +434,7 @@ class ProductionManagementAgent {
     this.logger.info('Generating AI audio narration...');
     
     try {
-      const audioPath = path.join(__dirname, '..', 'data', 'audio', `${productionData.id}_narration.mp3`);
+      const audioPath = path.join(this.dataRoot || path.join(__dirname, '..', 'data'), 'audio', `${productionData.id}_narration.mp3`);
       
       // Read the TTS script
       const ttsText = await fs.readFile(productionData.assets.script.ttsPath, 'utf8');
@@ -471,7 +472,7 @@ class ProductionManagementAgent {
   async generateCaptions(productionData) {
     this.logger.info('Generating captions...');
     
-    const captionsPath = path.join(__dirname, '..', 'data', 'captions', `${productionData.id}_captions.srt`);
+    const captionsPath = path.join(this.dataRoot || path.join(__dirname, '..', 'data'), 'captions', `${productionData.id}_captions.srt`);
     
     // Generate SRT captions based on script timing
     const captions = await this.createSRTCaptions(productionData);
@@ -581,7 +582,7 @@ class ProductionManagementAgent {
     this.logger.info('Assembling final AI-generated video...');
     
     try {
-      const finalVideoPath = path.join(__dirname, '..', 'data', 'videos', `${productionData.id}_final.mp4`);
+      const finalVideoPath = path.join(this.dataRoot || path.join(__dirname, '..', 'data'), 'videos', `${productionData.id}_final.mp4`);
       const narrationReady = await this.aiVideoGenerator.isUsableAudioFile(productionData.assets.audio?.path);
       if (!narrationReady && productionData.assets.audio?.intentionalSilence !== true) {
         this.logger.warn('Final assembly is blocked until narration succeeds or the operator explicitly confirms an intentional silent video.');
@@ -597,7 +598,9 @@ class ProductionManagementAgent {
         {
           jobId: productionData.jobId,
           productionId: productionData.id,
-          estimatedDuration: productionData.estimatedDuration
+          estimatedDuration: productionData.estimatedDuration,
+          captionStyle: productionData.captionStyle,
+          motionEffect: productionData.motionEffect
         }
       );
 

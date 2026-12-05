@@ -3,6 +3,7 @@ require('dotenv').config();
 const express = require('express');
 const path = require('path');
 const fs = require('fs').promises;
+const { AsyncLocalStorage } = require('async_hooks');
 const { Logger } = require('./utils/logger');
 const { Database } = require('./database/db');
 const { CredentialManager } = require('./utils/credential-manager');
@@ -36,6 +37,52 @@ const { FeedSimulatorService } = require('./utils/feed-simulator-service');
 const { OpportunityRadarService } = require('./utils/opportunity-radar-service');
 const { LocalizationDubbingService, SUPPORTED_LANGUAGES } = require('./utils/localization-dubbing-service');
 const { DemoSeedService } = require('./utils/demo-seed-service');
+const { AIVideoGenerator } = require('./utils/ai-video-generator');
+const { formatPronunciationLexicon } = require('./utils/audio-mastering-service');
+const { SSEHub } = require('./utils/sse-hub');
+const { ChannelWorkspaceManager } = require('./utils/channel-workspace-manager');
+const { createWorkspacesRouter } = require('./routes/workspaces-routes');
+const crypto = require('crypto');
+
+const WORKSPACE_SCOPED_PROPS = [
+  'db', 'credentials', 'agents', 'activeJobs', 'operator', 'autonomous',
+  'activation', 'telemetry', 'readiness', 'recovery', 'provenance', 'scenes',
+  'shorts', 'engagement', 'experiments', 'discoverability', 'exportPack',
+  'receipts', 'feedSimulator', 'radar', 'localization', 'scheduler',
+  'setupRequired', 'localOnlyMode'
+];
+
+function createEmptyWorkspaceContext(id = 'default', meta = null, paths = null) {
+  return {
+    id,
+    meta: meta || { id, name: process.env.CHANNEL_NAME || 'Primary Channel', isDefault: id === 'default', isolatedCredentials: false },
+    paths,
+    db: null,
+    credentials: null,
+    agents: {},
+    activeJobs: new Map(),
+    operator: null,
+    autonomous: null,
+    activation: null,
+    telemetry: null,
+    readiness: null,
+    recovery: null,
+    provenance: null,
+    scenes: null,
+    shorts: null,
+    engagement: null,
+    experiments: null,
+    discoverability: null,
+    exportPack: null,
+    receipts: null,
+    feedSimulator: null,
+    radar: null,
+    localization: null,
+    scheduler: null,
+    setupRequired: false,
+    localOnlyMode: false
+  };
+}
 const { version } = require('./package.json');
 const chalk = require('chalk');
 
@@ -43,37 +90,92 @@ function isLoopbackHost(host) {
   return ['127.0.0.1', '::1', 'localhost'].includes(String(host).toLowerCase()) || /^127\./.test(String(host));
 }
 
+function isLoopbackAddress(address = '') {
+  const normalized = String(address || '').trim().toLowerCase();
+  if (!normalized) return true;
+  return normalized === '127.0.0.1' ||
+    normalized === '::1' ||
+    normalized === 'localhost' ||
+    /^127\./.test(normalized) ||
+    /^::ffff:127\./.test(normalized);
+}
+
+function safeEqualSecret(actual, expected) {
+  const a = Buffer.from(String(actual || ''), 'utf8');
+  const b = Buffer.from(String(expected || ''), 'utf8');
+  if (a.length !== b.length || b.length === 0) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
 class YouTubeAutomationAgent {
   constructor(options = {}) {
     this.logger = new Logger('MainAgent');
-    this.db = null;
-    this.credentials = null;
-    this.agents = {};
     this.app = express();
     this.isInitialized = false;
-    this.activeJobs = new Map();
-    this.operator = null;
-    this.autonomous = null;
-    this.activation = null;
-    this.telemetry = null;
-    this.readiness = null;
-    this.recovery = null;
-    this.provenance = null;
-    this.scenes = null;
-    this.shorts = null;
-    this.engagement = null;
-    this.experiments = null;
-    this.discoverability = null;
     this.sourceIngest = new SourceIngestService({ logger: this.logger });
-    this.exportPack = null;
-    this.receipts = null;
-    this.feedSimulator = null;
-    this.radar = null;
-    this.localization = null;
-    this.setupRequired = false;
-    this.localOnlyMode = false;
     this.demoMode = Boolean(options.demoMode || process.env.DEMO_MODE === '1' || process.argv.includes('--demo'));
     this.demoAssetsDir = null;
+    this.dataRoot = options.dataRoot || path.join(__dirname, 'data');
+    this.configRoot = options.configRoot || path.join(__dirname, 'config');
+    this.sse = new SSEHub();
+    this.workspaceStorage = new AsyncLocalStorage();
+    this.workspaces = null;
+    this._rootContext = createEmptyWorkspaceContext('default');
+
+    for (const prop of WORKSPACE_SCOPED_PROPS) {
+      Object.defineProperty(this, prop, {
+        enumerable: true,
+        configurable: true,
+        get: () => this._currentContext()[prop],
+        set: value => { this._currentContext()[prop] = value; }
+      });
+    }
+  }
+
+  _currentContext() {
+    const bound = this.workspaceStorage.getStore();
+    if (bound) return bound;
+    const active = this.workspaces?.getActiveContext?.();
+    return active || this._rootContext;
+  }
+
+  currentWorkspaceId() {
+    return this._currentContext()?.id || 'default';
+  }
+
+  runInWorkspace(workspaceId, fn) {
+    const ctx = this.workspaces ? this.workspaces.requireContext(workspaceId) : this._rootContext;
+    return this.workspaceStorage.run(ctx, fn);
+  }
+
+  async shutdown() {
+    this.sse?.closeAll();
+    if (this.workspaces) {
+      await this.workspaces.closeAll();
+    } else if (this._rootContext?.db?.close) {
+      await this._rootContext.db.close().catch(() => {});
+    }
+  }
+
+  emitEvent(event, payload = {}, workspaceId = null) {
+    if (!this.sse) return;
+    const wsId = workspaceId || this.currentWorkspaceId?.() || 'default';
+    this.sse.broadcast(event, payload, wsId);
+  }
+
+  applyTextModelOverride(modelOverride) {
+    const services = [
+      this.agents?.strategy?.aiText,
+      this.agents?.scriptWriter?.aiText,
+      this.agents?.seoOptimizer?.aiText,
+      this.engagement?.aiText,
+      this.localization?.aiTextService
+    ].filter(Boolean);
+    for (const svc of services) {
+      if (typeof svc.setModelOverride === 'function') {
+        svc.setModelOverride(modelOverride);
+      }
+    }
   }
 
   async initialize() {
@@ -85,134 +187,99 @@ class YouTubeAutomationAgent {
         const seeder = new DemoSeedService({ logger: this.logger });
         const demoDir = await seeder.createIsolatedDemoDir();
         this.demoAssetsDir = path.join(demoDir, 'assets');
-        this.db = new Database({ dbPath: path.join(demoDir, 'demo_sandbox.db') });
-        await this.db.initialize();
-        await seeder.seed(this.db, this.demoAssetsDir);
-        this.credentials = new CredentialManager();
-        this.operator = new OperatorService(this.db);
-        this.provenance = new ProvenanceService(this.db);
-        this.discoverability = new DiscoverabilityService(this.db, { logger: this.logger });
-        this.activation = new ActivationMetrics(this.db);
-        this.readiness = new ProductionReadinessService(this.db, this.credentials);
-        this.shorts = new ShortsRepurposingService(this.db, null, { logger: this.logger });
-        this.exportPack = new ExportPackService(this.db, { logger: this.logger, outputRoot: path.join(demoDir, 'exports') });
-        this.receipts = new RunReceiptService(this.db, { logger: this.logger });
-        this.feedSimulator = new FeedSimulatorService(this.db, null, { logger: this.logger });
-        this.radar = new OpportunityRadarService(this.db, null, { logger: this.logger });
-        this.localization = new LocalizationDubbingService(this.db, null, null, null, { logger: this.logger, dataRoot: path.join(demoDir, 'localizations') });
-        this.setupRequired = false;
+        this.workspaces = new ChannelWorkspaceManager({
+          projectRoot: demoDir,
+          dataRoot: demoDir,
+          configRoot: path.join(demoDir, 'config'),
+          logger: this.logger,
+          buildRuntime: async (entry, paths) => {
+            const ctx = createEmptyWorkspaceContext(entry.id, entry, paths);
+            return this.workspaceStorage.run(ctx, async () => {
+              ctx.db = new Database({ dbPath: paths.dbPath });
+              await ctx.db.initialize();
+              if (entry.id === 'default') {
+                await seeder.seed(ctx.db, this.demoAssetsDir);
+              }
+              ctx.credentials = new CredentialManager({
+                workspaceId: entry.id,
+                credentialsPath: paths.credentialsPath,
+                tokensPath: paths.tokensPath,
+                allowEnvFallback: false,
+                quiet: true
+              });
+              ctx.operator = new OperatorService(ctx.db, {
+                onNotify: note => this.emitEvent('notification', { title: note.title, level: note.level, type: note.type }, entry.id)
+              });
+              ctx.provenance = new ProvenanceService(ctx.db);
+              ctx.discoverability = new DiscoverabilityService(ctx.db, { logger: this.logger });
+              ctx.activation = new ActivationMetrics(ctx.db);
+              ctx.readiness = new ProductionReadinessService(ctx.db, ctx.credentials);
+              ctx.shorts = new ShortsRepurposingService(ctx.db, null, { logger: this.logger, dataRoot: path.join(paths.dataDir, 'shorts') });
+              ctx.exportPack = new ExportPackService(ctx.db, { logger: this.logger, outputRoot: path.join(paths.dataDir, 'exports') });
+              ctx.receipts = new RunReceiptService(ctx.db, { logger: this.logger });
+              ctx.feedSimulator = new FeedSimulatorService(ctx.db, null, { logger: this.logger });
+              ctx.radar = new OpportunityRadarService(ctx.db, null, { logger: this.logger });
+              ctx.localization = new LocalizationDubbingService(ctx.db, null, null, null, { logger: this.logger, dataRoot: path.join(paths.dataDir, 'localizations') });
+              ctx.setupRequired = false;
+              return ctx;
+            });
+          }
+        });
+        await this.workspaces.initialize({
+          customDbPath: path.join(demoDir, 'demo_sandbox.db'),
+          customDataDir: demoDir
+        });
+        await this.workspaces.createWorkspace({
+          id: 'ai-workflow-lab',
+          name: 'AI Workflow Lab',
+          goal: 'Practical open-source AI engineering breakdowns for small teams',
+          targetAudience: 'Developers and technical founders',
+          defaultStyle: 'tutorial',
+          objective: 'Grow high-intent developer subscribers with reproducible local benchmarks',
+          audience: 'Software engineers and technical operators',
+          contentPillars: ['Local LLM benchmarks', 'Agent workflows', 'Cost breakdowns'],
+          primaryKpi: 'subscribers',
+          targetValue: 1000,
+          monthlyBudget: 150,
+          outcomeCurrency: 'USD',
+          isolatedCredentials: true
+        });
+        this._rootContext = this.workspaces.getContext('default');
         this.setupAPI();
         this.isInitialized = true;
-        this.logger.success('Interactive Demo Sandbox initialized (isolated temp database; publishing disabled).');
+        this.logger.success('Interactive Demo Sandbox initialized (multi-channel temp sandbox; publishing disabled).');
         return true;
       }
-      
-      // Initialize database
-      this.logger.info('Initializing database...');
-      this.db = new Database();
-      await this.db.initialize();
-      await this.db.markInterruptedJobs();
-      this.recovery = new GenerationRecoveryService(this.db, {
-        logger: this.logger,
-        updateJobStage: (...args) => this.updateJobStage(...args)
-      });
-      this.operator = new OperatorService(this.db);
-      this.provenance = new ProvenanceService(this.db);
-      this.discoverability = new DiscoverabilityService(this.db, { logger: this.logger });
-      this.exportPack = new ExportPackService(this.db, { logger: this.logger });
-      this.receipts = new RunReceiptService(this.db, { logger: this.logger });
-      this.autonomous = new AutonomousChannelOperator(this.db, {
-        researchAndPlan: strategy => {
-          if (!this.agents.strategy) throw new Error('The strategy agent is not configured');
-          return this.agents.strategy.researchAndPlanChannel(strategy);
-        },
-        startGenerationJob: input => this.startGenerationJob(input),
-        resumeGenerationJob: (jobId, options) => this.resumeGenerationJob(jobId, options),
-        waitForGenerationJob: jobId => this.waitForGenerationJob(jobId),
-        notify: notification => this.operator.notify(notification)
-      });
-      this.activation = new ActivationMetrics(this.db);
-      this.telemetry = new AnonymousTelemetry(this.db, this.logger);
-      
-      // Load credentials
-      this.logger.info('Loading credentials...');
-      this.credentials = new CredentialManager();
-      const credentialsValid = await this.credentials.validateAll();
-      this.readiness = new ProductionReadinessService(this.db, this.credentials);
-      this.feedSimulator = new FeedSimulatorService(this.db, this.credentials, { logger: this.logger });
-      this.radar = new OpportunityRadarService(this.db, this.credentials, { logger: this.logger });
 
-      const localGenReady = !credentialsValid && this.credentials.hasLocalGenerationReady();
-      if (!credentialsValid && !localGenReady) {
+      this.workspaces = new ChannelWorkspaceManager({
+        projectRoot: __dirname,
+        dataRoot: this.dataRoot,
+        configRoot: this.configRoot,
+        logger: this.logger,
+        buildRuntime: (entry, paths) => this.buildWorkspaceRuntime(entry, paths)
+      });
+      await this.workspaces.initialize();
+      this._rootContext = this.workspaces.getContext('default') || this._rootContext;
+
+      if (this.setupRequired) {
         console.log(chalk.yellow('\n⚠️  No AI text provider configured yet.'));
         console.log(chalk.yellow('Run: npm run walkthrough  (or try the sandbox: npm run demo)'));
-        this.setupRequired = true;
-        this.setupAPI();
-        this.isInitialized = true;
         this.logger.warn('Dashboard started in setup mode; generation and publishing are disabled');
-        return true;
+      } else {
+        if (this.localOnlyMode) {
+          console.log(chalk.cyan('\n💡 Local Studio mode active — generating real MP4s locally without YouTube OAuth.'));
+          console.log(chalk.gray('   Connect YouTube later via `npm run walkthrough` when you are ready to auto-upload.'));
+        }
+        const capabilities = await this.logCapabilitySummary();
+        if (capabilities.hasText && capabilities.hasFFmpeg && capabilities.hasUpload) {
+          await this.activation.markSetupReady(capabilities);
+        }
       }
 
-      if (localGenReady) {
-        this.localOnlyMode = true;
-        console.log(chalk.cyan('\n💡 Local Studio mode active — generating real MP4s locally without YouTube OAuth.'));
-        console.log(chalk.gray('   Connect YouTube later via `npm run walkthrough` when you are ready to auto-upload.'));
-      }
-      
-      // Initialize agents
-      this.logger.info('Initializing agents...');
-      await this.initializeAgents();
-      this.scenes = this.agents.production?.sceneRepair || new SceneRepairService(
-        this.db,
-        this.agents.production?.aiVideoGenerator,
-        { logger: this.logger }
-      );
-      this.shorts = new ShortsRepurposingService(this.db, this.agents.publishing, { logger: this.logger });
-      this.engagement = new AudienceEngagementService(
-        this.db,
-        this.credentials,
-        new AITextService(this.credentials?.credentials || {}),
-        { logger: this.logger }
-      );
-      this.experiments = new GrowthExperimentService(
-        this.db,
-        this.agents.analytics,
-        this.agents.publishing,
-        { logger: this.logger }
-      );
-      this.localization = new LocalizationDubbingService(
-        this.db,
-        new AITextService(this.credentials?.credentials || {}),
-        this.agents.production?.aiVideoGenerator,
-        this.credentials,
-        { logger: this.logger }
-      );
-
-      // Show which pipeline stages will run for real vs. be simulated
-      const capabilities = await this.logCapabilitySummary();
-      if (capabilities.hasText && capabilities.hasFFmpeg && capabilities.hasUpload) {
-        await this.activation.markSetupReady(capabilities);
-      }
-      
-      // Setup API endpoints
+      // Setup API endpoints once; workspace middleware routes requests to the target channel
       this.setupAPI();
-      
-      // Initialize scheduler
-      this.logger.info('Setting up automation scheduler...');
-      this.scheduler = new DailyAutomation(this.agents, this.db, {
-        generateContent: input => this.queueScheduledContent(input),
-        engagement: this.engagement,
-        experiments: this.experiments
-      });
-      await this.scheduler.initialize();
-
-      if (await this.db.getSetting('automation_paused') === 'true') {
-        await this.scheduler.pauseAutomation();
-      }
-      
       this.isInitialized = true;
-      this.logger.success('YouTube Automation Agent initialized successfully!');
-      
+      this.logger.success(`YouTube Automation Agent initialized (${this.workspaces.listWorkspaces().length} channel workspace(s) active)!`);
       return true;
     } catch (error) {
       this.logger.error('Failed to initialize:', error);
@@ -220,15 +287,121 @@ class YouTubeAutomationAgent {
     }
   }
 
-  async initializeAgents() {
+  async buildWorkspaceRuntime(entry, paths) {
+    const ctx = createEmptyWorkspaceContext(entry.id, entry, paths);
+    return this.workspaceStorage.run(ctx, async () => {
+      this.logger.info(`Initializing workspace "${entry.id}" (${paths.dbPath})...`);
+      ctx.db = new Database({ dbPath: paths.dbPath });
+      await ctx.db.initialize();
+      await ctx.db.markInterruptedJobs();
+      ctx.recovery = new GenerationRecoveryService(ctx.db, {
+        logger: this.logger,
+        updateJobStage: (...args) => this.runInWorkspace(entry.id, () => this.updateJobStage(...args))
+      });
+      ctx.operator = new OperatorService(ctx.db, {
+        onNotify: note => this.emitEvent('notification', { title: note.title, level: note.level, type: note.type }, entry.id)
+      });
+      ctx.provenance = new ProvenanceService(ctx.db);
+      ctx.discoverability = new DiscoverabilityService(ctx.db, { logger: this.logger });
+      ctx.exportPack = new ExportPackService(ctx.db, { logger: this.logger, outputRoot: path.join(paths.dataDir, 'exports') });
+      ctx.receipts = new RunReceiptService(ctx.db, { logger: this.logger });
+      ctx.autonomous = new AutonomousChannelOperator(ctx.db, {
+        researchAndPlan: strategy => this.runInWorkspace(entry.id, () => {
+          if (!ctx.agents.strategy) throw new Error('The strategy agent is not configured');
+          return ctx.agents.strategy.researchAndPlanChannel(strategy);
+        }),
+        startGenerationJob: input => this.runInWorkspace(entry.id, () => this.startGenerationJob(input)),
+        resumeGenerationJob: (jobId, opts) => this.runInWorkspace(entry.id, () => this.resumeGenerationJob(jobId, opts)),
+        waitForGenerationJob: jobId => this.runInWorkspace(entry.id, () => this.waitForGenerationJob(jobId)),
+        notify: notification => ctx.operator.notify(notification)
+      });
+      ctx.activation = new ActivationMetrics(ctx.db);
+      ctx.telemetry = new AnonymousTelemetry(ctx.db, this.logger);
+
+      ctx.credentials = new CredentialManager({
+        workspaceId: entry.id,
+        credentialsPath: paths.credentialsPath,
+        tokensPath: paths.tokensPath,
+        allowEnvFallback: !entry.isolatedCredentials,
+        quiet: !entry.isDefault
+      });
+      const credentialsValid = await ctx.credentials.validateAll();
+      ctx.readiness = new ProductionReadinessService(ctx.db, ctx.credentials);
+      ctx.feedSimulator = new FeedSimulatorService(ctx.db, ctx.credentials, { logger: this.logger });
+      ctx.radar = new OpportunityRadarService(ctx.db, ctx.credentials, { logger: this.logger });
+
+      const localGenReady = !credentialsValid && ctx.credentials.hasLocalGenerationReady();
+      if (!credentialsValid && !localGenReady) {
+        ctx.setupRequired = true;
+        return ctx;
+      }
+
+      if (localGenReady) {
+        ctx.localOnlyMode = true;
+      }
+
+      await this.initializeAgents(paths.dataDir);
+      ctx.scenes = ctx.agents.production?.sceneRepair || new SceneRepairService(
+        ctx.db,
+        ctx.agents.production?.aiVideoGenerator,
+        { logger: this.logger }
+      );
+      ctx.shorts = new ShortsRepurposingService(ctx.db, ctx.agents.publishing, {
+        logger: this.logger,
+        dataRoot: path.join(paths.dataDir, 'shorts')
+      });
+      const allowEnv = !entry.isolatedCredentials;
+      ctx.engagement = new AudienceEngagementService(
+        ctx.db,
+        ctx.credentials,
+        new AITextService(ctx.credentials?.credentials || {}, { allowEnvFallback: allowEnv }),
+        { logger: this.logger }
+      );
+      ctx.experiments = new GrowthExperimentService(
+        ctx.db,
+        ctx.agents.analytics,
+        ctx.agents.publishing,
+        { logger: this.logger }
+      );
+      ctx.localization = new LocalizationDubbingService(
+        ctx.db,
+        new AITextService(ctx.credentials?.credentials || {}, { allowEnvFallback: allowEnv }),
+        ctx.agents.production?.aiVideoGenerator,
+        ctx.credentials,
+        { logger: this.logger, dataRoot: path.join(paths.dataDir, 'localizations') }
+      );
+
+      const savedTextModel = await ctx.db.getSetting('ai_text_model');
+      if (savedTextModel) {
+        this.applyTextModelOverride(savedTextModel);
+      }
+
+      ctx.scheduler = new DailyAutomation(ctx.agents, ctx.db, {
+        generateContent: input => this.runInWorkspace(entry.id, () => this.queueScheduledContent(input)),
+        engagement: ctx.engagement,
+        experiments: ctx.experiments
+      });
+      await ctx.scheduler.initialize();
+
+      if (await ctx.db.getSetting('automation_paused') === 'true') {
+        await ctx.scheduler.pauseAutomation();
+      }
+      return ctx;
+    });
+  }
+
+  async initializeAgents(dataDir = this.dataRoot) {
+    const hasYouTubeAuth = Boolean(this.credentials?.credentials?.youtube && this.credentials?.tokens?.youtube);
     this.agents = {
       strategy: new ContentStrategyAgent(this.db, this.credentials),
       scriptWriter: new ScriptWriterAgent(this.db, this.credentials),
       thumbnailDesigner: new ThumbnailDesignerAgent(this.db, this.credentials),
       seoOptimizer: new SEOOptimizerAgent(this.db, this.credentials),
-      production: new ProductionManagementAgent(this.db, this.credentials),
-      publishing: new PublishingSchedulingAgent(this.db, this.credentials),
-      analytics: new AnalyticsOptimizationAgent(this.db, this.credentials)
+      production: new ProductionManagementAgent(this.db, this.credentials, { dataRoot: dataDir }),
+      ...(hasYouTubeAuth ? {
+        publishing: new PublishingSchedulingAgent(this.db, this.credentials),
+        analytics: new AnalyticsOptimizationAgent(this.db, this.credentials)
+      } : {})
     };
 
     // Initialize each agent
@@ -245,10 +418,13 @@ class YouTubeAutomationAgent {
     const hasText = this.credentials.hasAITextProvider();
     const hasGemini = Boolean(creds.gemini?.apiKey || process.env.GEMINI_API_KEY);
     const hasImages = Boolean(creds.openai?.apiKey || process.env.OPENAI_API_KEY || hasGemini);
+    const hasElevenLabs = Boolean(
+      (creds.elevenLabs?.apiKey || process.env.ELEVENLABS_API_KEY) &&
+      (creds.elevenLabs?.voiceId || process.env.ELEVENLABS_VOICE_ID)
+    );
     const hasTTS = Boolean(
       creds.openai?.apiKey || process.env.OPENAI_API_KEY ||
-      creds.elevenLabs?.apiKey || process.env.ELEVENLABS_API_KEY ||
-      creds.azureSpeech?.subscriptionKey || process.env.AZURE_SPEECH_KEY ||
+      hasElevenLabs ||
       hasGemini ||
       this.credentials.hasLocalTTSProvider()
     );
@@ -282,12 +458,21 @@ class YouTubeAutomationAgent {
 
   requireAPIKey() {
     return (req, res, next) => {
-      if (!process.env.API_KEY) {
+      const configuredKey = process.env.API_KEY;
+      if (configuredKey) {
+        if (!safeEqualSecret(req.get('x-api-key'), configuredKey)) {
+          return res.status(401).json({ success: false, error: 'Unauthorized' });
+        }
         return next();
       }
 
-      if (req.get('x-api-key') !== process.env.API_KEY) {
-        return res.status(401).json({ success: false, error: 'Unauthorized' });
+      const listenHost = this.listenHost || process.env.HOST || '127.0.0.1';
+      const remoteAddr = req.socket?.remoteAddress || req.ip || '';
+      if (!isLoopbackHost(listenHost) && !isLoopbackAddress(remoteAddr) && process.env.ALLOW_UNAUTHENTICATED_NETWORK !== '1') {
+        return res.status(401).json({
+          success: false,
+          error: 'API_KEY is required for non-loopback mutating requests. Set API_KEY in .env and configure it in Channel setup.'
+        });
       }
 
       return next();
@@ -476,6 +661,24 @@ class YouTubeAutomationAgent {
       status
     };
   }
+  resolveWorkspaceMiddleware() {
+    return (req, res, next) => {
+      const requested = req.get('x-workspace-id') || req.query.workspace || null;
+      if (!this.workspaces) {
+        if (requested && String(requested).trim() !== 'default') {
+          return res.status(404).json({ success: false, error: `Channel workspace "${requested}" was not found`, code: 'WORKSPACE_NOT_FOUND' });
+        }
+        return next();
+      }
+      try {
+        const ctx = this.workspaces.requireContext(requested);
+        return this.workspaceStorage.run(ctx, () => next());
+      } catch (error) {
+        return res.status(error.status || 404).json({ success: false, error: error.message, code: error.code });
+      }
+    };
+  }
+
   setupAPI() {
     this.app.use(express.json({ limit: '1mb' }));
     this.app.use(express.static(path.join(__dirname, 'dashboard')));
@@ -496,11 +699,19 @@ class YouTubeAutomationAgent {
         version,
         initialized: this.isInitialized,
         setupRequired: this.setupRequired,
+        workspaces: this.workspaces ? this.workspaces.listWorkspaces().length : 1,
+        activeWorkspaceId: this.workspaces ? this.workspaces.getActiveWorkspaceId() : 'default',
         agents: Object.keys(this.agents),
         uptime: process.uptime(),
         timestamp: new Date().toISOString()
       });
     });
+
+    // Multi-Channel Command Center routes (portfolio, switcher, workspace creation, per-channel controls)
+    this.app.use('/api/workspaces', createWorkspacesRouter(this, this.requireAPIKey()));
+
+    // Scope all subsequent API & media routes strictly to the target channel workspace
+    this.app.use(this.resolveWorkspaceMiddleware());
 
     // Manual content generation
     this.app.post('/generate', this.requireAPIKey(), async (req, res) => {
@@ -513,8 +724,7 @@ class YouTubeAutomationAgent {
           return res.status(validation.status).json({ success: false, error: validation.error });
         }
 
-        const { topic, style, length } = validation.value;
-        const result = await this.startGenerationJob({ topic, style, length, source: 'manual' });
+        const result = await this.startGenerationJob({ ...validation.value, source: 'manual' });
         res.status(202).json({ success: true, result });
       } catch (error) {
         res.status(error.status || 500).json({ success: false, error: error.message });
@@ -590,6 +800,11 @@ class YouTubeAutomationAgent {
   setupOperatorAPI() {
     const protect = this.requireAPIKey();
 
+    this.app.get('/api/events', (req, res) => {
+      const wsId = req.query.workspace ? String(req.query.workspace) : (this.currentWorkspaceId?.() || 'default');
+      this.sse.subscribe(req, res, wsId);
+    });
+
     this.app.get('/api/dashboard', async (_req, res) => {
       try {
         const [stats, jobs, pipeline, schedule, events, notifications, profile, settings, ideas, analytics, learning, activation, channelStrategy, operatorRuns, readiness, engagement, experiments, opportunities] = await Promise.all([
@@ -632,7 +847,17 @@ class YouTubeAutomationAgent {
             : Promise.resolve([])
         ]);
         if (this.telemetry) void this.telemetry.sync(activation);
+        const portfolio = this.workspaces
+          ? await this.workspaces.getPortfolioOverview()
+          : {
+              activeWorkspaceId: 'default',
+              totals: { channels: 1, totalPublished: Number(stats?.published || 0), totalScheduled: schedule.length, totalNeedsReview: 0, activeJobs: this.activeJobs.size, channelsReady: 0, channelsPaused: 1 },
+              channels: [{ id: 'default', name: profile?.channel_name || 'Primary Channel', isDefault: true, active: true, gates: { approvalRequired: settings.approval_required !== 'false', readinessStatus: readiness.status || 'unverified', automationPaused: true }, metrics: { published: Number(stats?.published || 0), scheduled: schedule.length, needsReview: 0, activeJobs: this.activeJobs.size, averagePerformanceScore: 0, approvedLearnings: 0, pendingLearnings: 0 } }]
+            };
+        const currentWorkspaceId = this.currentWorkspaceId();
         res.json({
+          workspaceId: currentWorkspaceId,
+          portfolio,
           stats, jobs, pipeline, schedule, events, notifications, profile, settings, ideas, analytics, learning, activation,
           channelStrategy, operatorRuns, readiness, engagement, experiments, opportunities,
           recipes: listRecipes(),
@@ -649,7 +874,18 @@ class YouTubeAutomationAgent {
             automationPaused: this.scheduler ? !this.scheduler.isEnabled : true,
             agents: Object.keys(this.agents),
             autonomousRunning: Boolean(await this.db.getActiveOperatorRun()),
-            videoProviders: this.agents.production?.aiVideoGenerator?.mediaGeneration?.listProviders() || []
+            videoProviders: this.agents.production?.aiVideoGenerator?.mediaGeneration?.listProviders() || [],
+            ttsProviders: (this.agents.production?.aiVideoGenerator || new AIVideoGenerator(this.credentials?.credentials || {}, { db: this.db })).listTTSProviders(),
+            textProvider: {
+              provider: this.agents.strategy?.aiText?.providerName || null,
+              model: this.agents.strategy?.aiText?.model || null,
+              defaultModel: this.agents.strategy?.aiText?.defaultModel || null
+            },
+            stockBrollAvailable: Boolean(
+              this.credentials?.credentials?.pexels?.apiKey || process.env.PEXELS_API_KEY ||
+              this.credentials?.credentials?.pixabay?.apiKey || process.env.PIXABAY_API_KEY
+            ),
+            sseEnabled: true
           }
         });
       } catch (error) {
@@ -987,7 +1223,17 @@ class YouTubeAutomationAgent {
     this.app.put('/api/profile', protect, async (req, res) => {
       try {
         const profile = this.validateProfile(req.body || {});
-        return res.json({ success: true, result: await this.db.saveChannelProfile(profile) });
+        const saved = await this.db.saveChannelProfile(profile);
+        if (this.workspaces && profile.channelName) {
+          const entry = this.workspaces.registry?.workspaces?.find(w => w.id === this.currentWorkspaceId());
+          if (entry) {
+            entry.name = profile.channelName;
+            entry.userRenamed = true;
+            await this.workspaces.saveRegistry();
+            this.sse?.broadcast('portfolio_updated', { action: 'profile_renamed', workspaceId: entry.id });
+          }
+        }
+        return res.json({ success: true, result: saved });
       } catch (error) {
         return res.status(400).json({ success: false, error: error.message });
       }
@@ -1392,6 +1638,57 @@ class YouTubeAutomationAgent {
         if (!Number.isInteger(value) || value < 0 || value > 600) return res.status(400).json({ error: 'Generated seconds cap must be between 0 and 600' });
         await this.db.setSetting('video_max_generated_seconds', String(value));
       }
+      if (req.body?.tts_provider !== undefined) {
+        const ttsProvider = String(req.body.tts_provider || 'auto').trim().toLowerCase();
+        const supportedTts = ['auto', 'local', 'elevenlabs', 'gemini', 'openai', 'local_tts', 'edge_tts', 'piper'];
+        if (!supportedTts.includes(ttsProvider)) return res.status(400).json({ error: 'Unsupported TTS provider' });
+        await this.db.setSetting('tts_provider', ttsProvider);
+      }
+      if (req.body?.tts_voice !== undefined) {
+        const ttsVoice = String(req.body.tts_voice ?? '').trim();
+        if (ttsVoice.length > 120) return res.status(400).json({ error: 'TTS voice must be 120 characters or less' });
+        await this.db.setSetting('tts_voice', ttsVoice);
+      }
+      if (req.body?.ai_text_model !== undefined) {
+        const aiTextModel = String(req.body.ai_text_model ?? '').trim();
+        if (aiTextModel.length > 120) return res.status(400).json({ error: 'Text model must be 120 characters or less' });
+        await this.db.setSetting('ai_text_model', aiTextModel);
+        this.applyTextModelOverride(aiTextModel);
+      }
+      if (req.body?.default_caption_style !== undefined) {
+        const captionStyle = String(req.body.default_caption_style || '').trim();
+        if (!isValidCaptionStyle(captionStyle)) return res.status(400).json({ error: 'Unsupported default caption style' });
+        await this.db.setSetting('default_caption_style', captionStyle);
+      }
+      if (req.body?.video_motion_effect !== undefined) {
+        const motion = String(req.body.video_motion_effect || '').trim().toLowerCase();
+        if (!['kenburns', 'static'].includes(motion)) return res.status(400).json({ error: 'Motion effect must be kenburns or static' });
+        await this.db.setSetting('video_motion_effect', motion);
+      }
+      if (req.body?.stock_broll_enabled !== undefined) {
+        await this.db.setSetting('stock_broll_enabled', String(Boolean(req.body.stock_broll_enabled && String(req.body.stock_broll_enabled) !== 'false')));
+      }
+      if (req.body?.bgm_track_path !== undefined) {
+        const bgmPath = String(req.body.bgm_track_path ?? '').trim();
+        if (bgmPath.length > 500 || bgmPath.includes('\0')) return res.status(400).json({ error: 'Invalid background music track path' });
+        await this.db.setSetting('bgm_track_path', bgmPath);
+      }
+      if (req.body?.bgm_volume !== undefined && req.body.bgm_volume !== '') {
+        const bgmVolume = Number(req.body.bgm_volume);
+        if (!Number.isFinite(bgmVolume) || bgmVolume < 0.02 || bgmVolume > 0.6) {
+          return res.status(400).json({ error: 'Background music volume must be between 0.02 and 0.60' });
+        }
+        await this.db.setSetting('bgm_volume', bgmVolume.toFixed(2));
+      }
+      if (req.body?.audio_loudnorm !== undefined) {
+        await this.db.setSetting('audio_loudnorm', String(Boolean(req.body.audio_loudnorm && String(req.body.audio_loudnorm) !== 'false')));
+      }
+      if (req.body?.pronunciation_lexicon !== undefined) {
+        const rawLexicon = String(req.body.pronunciation_lexicon ?? '');
+        if (rawLexicon.length > 8000) return res.status(400).json({ error: 'Pronunciation lexicon must be 8000 characters or less' });
+        await this.db.setSetting('pronunciation_lexicon', formatPronunciationLexicon(rawLexicon));
+      }
+      this.emitEvent('refresh', { reason: 'settings_updated' });
       return res.json({ success: true, result: await this.db.getAllSettings() });
     });
 
@@ -1735,9 +2032,12 @@ class YouTubeAutomationAgent {
   async runGenerationJob(jobId, input) {
     try {
       await this.db.updateGenerationJob(jobId, { status: 'running', progress: 2, error: null, completedAt: null });
+      this.emitEvent('job_updated', { jobId, status: 'running', stage: 'starting', progress: 2 });
       const result = await this.generateContent(input.topic, input.style, input.length, {
         jobId,
-        strategyContext: input.strategyContext
+        strategyContext: input.strategyContext,
+        captionStyle: input.captionStyle,
+        motionEffect: input.motionEffect
       });
       await this.db.updateGenerationJob(jobId, {
         status: 'completed',
@@ -1748,6 +2048,7 @@ class YouTubeAutomationAgent {
         details: { reviewStatus: result.reviewStatus, qualityScore: result.qualityScore },
         completedAt: new Date().toISOString()
       });
+      this.emitEvent('job_updated', { jobId, status: 'completed', stage: result.reviewStatus, progress: 100, productionId: result.contentId });
       await this.db.setSetting('last_content_generation', new Date().toISOString());
       return result;
     } catch (error) {
@@ -1761,6 +2062,7 @@ class YouTubeAutomationAgent {
         details: { failedStage },
         completedAt: new Date().toISOString()
       });
+      this.emitEvent('job_updated', { jobId, status: cancelled ? 'cancelled' : 'failed', stage: failedStage, error: error.message });
       await this.operator.notify({
         type: cancelled ? 'generation_cancelled' : 'generation_failure',
         level: cancelled ? 'warning' : 'error',
@@ -1781,6 +2083,7 @@ class YouTubeAutomationAgent {
       throw error;
     }
     await this.db.updateGenerationJob(jobId, { stage, progress, details });
+    this.emitEvent('job_updated', { jobId, status: 'running', stage, progress });
   }
 
   async generateContent(topic = null, style = null, length = 'medium', options = {}) {
@@ -1849,7 +2152,15 @@ class YouTubeAutomationAgent {
       jobId,
       'production',
       62,
-      () => this.agents.production.processContent({ strategy, script, thumbnail, seo: seoData, jobId })
+      () => this.agents.production.processContent({
+        strategy,
+        script,
+        thumbnail,
+        seo: seoData,
+        jobId,
+        captionStyle: options.captionStyle,
+        motionEffect: options.motionEffect
+      })
     );
     this.logger.info('Production processing complete');
 
@@ -2025,27 +2336,34 @@ class YouTubeAutomationAgent {
   decorateContentBundle(bundle) {
     const experiment = bundle.editorData?.packagingExperiment;
     const sceneLabels = new Map((bundle.scenes || []).map(scene => [scene.id, scene.label]));
+    const wsId = this.currentWorkspaceId();
+    const withWs = url => {
+      if (!url || wsId === 'default') return url;
+      return `${url}${url.includes('?') ? '&' : '?'}workspace=${encodeURIComponent(wsId)}`;
+    };
     return {
       ...bundle,
-      scenes: (bundle.scenes || []).map(scene => this.scenes
-        ? this.scenes.decorateScene(scene, bundle.id)
-        : scene),
+      workspaceId: wsId,
+      scenes: (bundle.scenes || []).map(scene => {
+        const decorated = this.scenes ? this.scenes.decorateScene(scene, bundle.id) : scene;
+        return decorated?.assetUrl ? { ...decorated, assetUrl: withWs(decorated.assetUrl) } : decorated;
+      }),
       shorts: (bundle.shorts || []).map(clip => ({
         ...clip,
         sourceSceneLabels: clip.sourceSceneIds.map(id => sceneLabels.get(id)).filter(Boolean),
         assetUrls: {
-          video: clip.outputPath ? `/api/content/${bundle.id}/shorts/${clip.id}/asset/video` : null,
-          captions: clip.captionsPath ? `/api/content/${bundle.id}/shorts/${clip.id}/asset/captions` : null
+          video: clip.outputPath ? withWs(`/api/content/${bundle.id}/shorts/${clip.id}/asset/video`) : null,
+          captions: clip.captionsPath ? withWs(`/api/content/${bundle.id}/shorts/${clip.id}/asset/captions`) : null
         }
       })),
       assetUrls: {
-        video: bundle.assets?.finalVideo?.path && !bundle.assets?.finalVideo?.simulated ? `/api/content/${bundle.id}/asset/video` : null,
-        thumbnail: bundle.assets?.thumbnail?.path && !bundle.assets?.thumbnail?.simulated ? `/api/content/${bundle.id}/asset/thumbnail` : null,
+        video: bundle.assets?.finalVideo?.path && !bundle.assets?.finalVideo?.simulated ? withWs(`/api/content/${bundle.id}/asset/video`) : null,
+        thumbnail: bundle.assets?.thumbnail?.path && !bundle.assets?.thumbnail?.simulated ? withWs(`/api/content/${bundle.id}/asset/thumbnail`) : null,
         experimentThumbnails: (experiment?.thumbnailVariants || []).map((_variant, index) =>
-          `/api/content/${bundle.id}/asset/experiment-thumbnail-${index}`
+          withWs(`/api/content/${bundle.id}/asset/experiment-thumbnail-${index}`)
         ),
-        captions: bundle.assets?.captions?.path ? `/api/content/${bundle.id}/asset/captions` : null,
-        script: bundle.assets?.script?.originalPath ? `/api/content/${bundle.id}/asset/script` : null
+        captions: bundle.assets?.captions?.path ? withWs(`/api/content/${bundle.id}/asset/captions`) : null,
+        script: bundle.assets?.script?.originalPath ? withWs(`/api/content/${bundle.id}/asset/script`) : null
       }
     };
   }
@@ -2179,6 +2497,7 @@ class YouTubeAutomationAgent {
     // Loopback by default: mutating routes are open whenever API_KEY is unset,
     // so the dashboard must not be reachable from the network unless asked.
     const HOST = process.env.HOST || '127.0.0.1';
+    this.listenHost = HOST;
     this.app.listen(PORT, HOST, () => {
       console.log(chalk.green(`\n✅ YouTube Automation Agent running on ${HOST}:${PORT}`));
       if (!isLoopbackHost(HOST) && !process.env.API_KEY) {

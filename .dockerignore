@@ -4,6 +4,7 @@ node_modules
 .env
 config/credentials.json
 config/tokens.json
+config/workspaces
 data/
 logs/
 temp/

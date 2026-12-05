@@ -116,6 +116,15 @@ function applySampleData() {
     agents: ['strategy', 'scriptWriter', 'thumbnailDesigner', 'seoOptimizer', 'production', 'publishing', 'analytics']
   };
   state.profile = { ...state.profile, channel_name: state.profile?.channel_name || 'Futurecraft' };
+  state.workspaceId = 'default';
+  state.portfolio = {
+    activeWorkspaceId: 'default',
+    totals: { channels: 2, totalPublished: 19, totalScheduled: 3, totalNeedsReview: 2, activeJobs: 1, channelsReady: 2, channelsPaused: 0 },
+    channels: [
+      { id: 'default', name: 'Futurecraft', isDefault: true, active: true, gates: { approvalRequired: true, readinessStatus: 'ready', automationPaused: false, monthlyBudget: 250, outcomeCurrency: 'USD' }, metrics: { published: 12, scheduled: 2, needsReview: 2, activeJobs: 1, averagePerformanceScore: 71, primaryKpi: 'subscribers', targetValue: 500, approvedLearnings: 3, pendingLearnings: 1 } },
+      { id: 'ai-lab', name: 'AI Workflow Lab', isDefault: false, active: false, isolatedCredentials: true, gates: { approvalRequired: true, readinessStatus: 'ready', automationPaused: true, monthlyBudget: 150, outcomeCurrency: 'USD' }, metrics: { published: 7, scheduled: 1, needsReview: 0, activeJobs: 0, averagePerformanceScore: 76, primaryKpi: 'watch_hours', targetValue: 2000, approvedLearnings: 2, pendingLearnings: 0 } }
+    ]
+  };
   state.stats = { ...state.stats, published: 12 };
   state.analytics = { ...state.analytics, totalVideos: 9, averagePerformanceScore: 71 };
 
@@ -233,7 +242,7 @@ async function main() {
     const { chromium } = require('playwright');
     browser = await chromium.launch();
     const page = await browser.newPage({ viewport: VIEWPORT, colorScheme: 'dark', deviceScaleFactor: 1 });
-    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
     await settle(page);
 
     let pipelineCount = await page.evaluate(() => (ui?.state?.pipeline || []).length);

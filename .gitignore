@@ -10,6 +10,7 @@ yarn-error.log*
 .env.production
 config/credentials.json
 config/tokens.json
+config/workspaces/
 config/*.key
 config/*.pem
 
@@ -92,6 +93,7 @@ data/shorts/
 data/exports/
 data/localizations/
 data/stock-cache/
+data/workspaces/
 
 # Claude worktrees
 .claude/worktrees/

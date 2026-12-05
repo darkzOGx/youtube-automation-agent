@@ -574,6 +574,9 @@ class DailyAutomation {
         this.logger.error('Health check failed:', error);
       }
     }, 60 * 60 * 1000); // 1 hour
+    if (typeof this.healthCheckInterval?.unref === 'function') {
+      this.healthCheckInterval.unref();
+    }
   }
 
   async performHealthCheck() {

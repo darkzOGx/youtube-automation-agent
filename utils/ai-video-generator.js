@@ -11,6 +11,11 @@ const { runFFmpeg, getMediaDuration, checkFFmpeg, ffmpegInstallHint } = require(
 const { MediaGenerationService } = require('./media-generation-service');
 const { StockBRollService } = require('./stock-broll-service');
 const { buildBurnFilter } = require('./kinetic-captions-service');
+const {
+  isLoudnormEnabled,
+  buildLoudnormFilter,
+  applyPronunciationLexicon
+} = require('./audio-mastering-service');
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_OPENAI_IMAGE_MODEL = 'gpt-image-2.6-flare';
@@ -109,10 +114,6 @@ class AIVideoGenerator {
     this.elevenLabsApiKey = resolvedCredentials.elevenLabs?.apiKey || process.env.ELEVENLABS_API_KEY;
     this.elevenLabsVoiceId = resolvedCredentials.elevenLabs?.voiceId || process.env.ELEVENLABS_VOICE_ID;
     this.elevenLabsModel = process.env.ELEVENLABS_TTS_MODEL || 'eleven_v4';
-    
-    // Azure Speech configuration
-    this.azureSpeechKey = resolvedCredentials.azure?.speechKey || process.env.AZURE_SPEECH_KEY;
-    this.azureSpeechRegion = resolvedCredentials.azure?.speechRegion || process.env.AZURE_SPEECH_REGION;
 
     // Local / zero-key TTS configuration (Kokoro / OpenedAI Speech / Edge-TTS / Piper)
     this.localTtsUrl = resolvedCredentials.localTts?.baseURL || process.env.KOKORO_TTS_URL || process.env.LOCAL_TTS_URL || null;
@@ -130,77 +131,194 @@ class AIVideoGenerator {
       : null);
   }
 
-  async generateTTSAudio(text, outputPath) {
-    this.logger.info('Generating TTS audio...');
-    this.lastNarrationResult = null;
-    let provider = 'simulation';
-    let model = null;
-    const preferLocal = String(process.env.TTS_PROVIDER || '').toLowerCase() === 'local';
-
-    try {
-      let generatedPath;
-      if (preferLocal && this.localTtsUrl) {
-        provider = 'local_tts';
-        model = this.localTtsModel;
-        generatedPath = await this.generateLocalOpenAITTS(text, outputPath);
-      } else if (this.elevenLabsApiKey && this.elevenLabsVoiceId) {
-        provider = 'elevenlabs';
-        model = this.elevenLabsModel;
-        generatedPath = await this.generateElevenLabsTTS(text, outputPath);
-      } else if (this.openai) {
-        provider = 'openai';
-        model = 'gpt-4o-mini-tts';
-        generatedPath = await this.generateOpenAITTS(text, outputPath);
-      } else if (this.gemini) {
-        provider = 'gemini';
-        model = process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts';
-        generatedPath = await this.generateGeminiTTS(text, outputPath);
-      } else if (this.localTtsUrl) {
-        provider = 'local_tts';
-        model = this.localTtsModel;
-        generatedPath = await this.generateLocalOpenAITTS(text, outputPath);
-      } else if (this.edgeTtsVoice) {
-        provider = 'edge_tts';
-        model = this.edgeTtsVoice;
-        generatedPath = await this.generateEdgeTTS(text, outputPath);
-      } else if (this.piperModelPath) {
-        provider = 'piper';
-        model = path.basename(this.piperModelPath);
-        generatedPath = await this.generatePiperTTS(text, outputPath);
-      } else {
-        generatedPath = await this.simulateTTSGeneration(text, outputPath);
-      }
-
-      const usable = await this.isUsableAudioFile(generatedPath);
-      const localFree = ['local_tts', 'edge_tts', 'piper', 'simulation'].includes(provider);
-      this.lastNarrationResult = {
-        status: usable ? 'ready' : 'unavailable',
-        path: generatedPath,
-        provider,
-        model,
-        externalTaskId: null,
-        generatedAt: new Date().toISOString(),
-        simulated: !usable,
-        cost: {
-          provider,
-          amount: localFree ? 0 : null,
-          currency: localFree ? 'USD' : null,
-          invoiceRequired: !localFree
-        }
-      };
-      return generatedPath;
-    } catch (error) {
-      this.lastNarrationResult = {
-        status: 'failed', path: null, provider, model, externalTaskId: null,
-        generatedAt: new Date().toISOString(), simulated: false, error: error.message,
-        cost: { provider, amount: null, currency: null, invoiceRequired: !['local_tts', 'edge_tts', 'piper', 'simulation'].includes(provider) }
-      };
-      this.logger.error('TTS generation failed:', error);
-      throw error;
-    }
+  async getStudioMediaSettings() {
+    const stored = this.db?.getAllSettings ? await this.db.getAllSettings() : {};
+    return {
+      stored,
+      ttsProvider: String(process.env.TTS_PROVIDER || stored.tts_provider || 'auto').trim().toLowerCase(),
+      ttsVoice: String(stored.tts_voice || '').trim() || null,
+      captionStyle: String(process.env.DEFAULT_CAPTION_STYLE || stored.default_caption_style || 'clean-bottom').trim(),
+      motionEffect: String(process.env.VIDEO_MOTION_EFFECT || stored.video_motion_effect || 'kenburns').trim().toLowerCase(),
+      stockBrollEnabled: String(process.env.STOCK_BROLL_ENABLED ?? stored.stock_broll_enabled ?? 'true').toLowerCase() !== 'false',
+      bgmPath: process.env.BGM_TRACK_PATH || stored.bgm_track_path || null,
+      bgmVolume: Number(process.env.BGM_VOLUME ?? stored.bgm_volume ?? 0.16),
+      loudnorm: isLoudnormEnabled(stored),
+      pronunciationLexicon: process.env.PRONUNCIATION_LEXICON || stored.pronunciation_lexicon || ''
+    };
   }
 
-  async generateLocalOpenAITTS(text, outputPath) {
+  listTTSProviders() {
+    const openaiModel = process.env.OPENAI_TTS_MODEL || 'gpt-4o-mini-tts';
+    const geminiModel = process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts';
+    return [
+      { id: 'elevenlabs', label: 'ElevenLabs', model: this.elevenLabsModel, available: Boolean(this.elevenLabsApiKey && this.elevenLabsVoiceId) },
+      { id: 'gemini', label: 'Google Gemini TTS', model: geminiModel, available: Boolean(this.gemini) },
+      { id: 'openai', label: 'OpenAI TTS (retires legacy HTTP Jan 2027)', model: openaiModel, available: Boolean(this.openai) },
+      { id: 'local_tts', label: 'Local OpenAI-Compatible TTS (Kokoro)', model: this.localTtsModel, available: Boolean(this.localTtsUrl) },
+      { id: 'edge_tts', label: 'Edge-TTS CLI', model: this.edgeTtsVoice || 'en-US-AndrewNeural', available: Boolean(this.edgeTtsVoice) },
+      { id: 'piper', label: 'Piper Local TTS', model: this.piperModelPath ? path.basename(this.piperModelPath) : 'piper', available: Boolean(this.piperModelPath) }
+    ];
+  }
+
+  buildTTSCandidates(preferred = 'auto', voiceOverride = null) {
+    const openaiModel = process.env.OPENAI_TTS_MODEL || 'gpt-4o-mini-tts';
+    const geminiModel = process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts';
+    const pool = [];
+    if (this.elevenLabsApiKey && this.elevenLabsVoiceId) {
+      pool.push({
+        id: 'elevenlabs',
+        model: this.elevenLabsModel,
+        localFree: false,
+        run: (spoken, out) => this.generateElevenLabsTTS(spoken, out, voiceOverride)
+      });
+    }
+    if (this.gemini) {
+      pool.push({
+        id: 'gemini',
+        model: geminiModel,
+        localFree: false,
+        run: (spoken, out) => this.generateGeminiTTS(spoken, out, voiceOverride)
+      });
+    }
+    if (this.openai) {
+      pool.push({
+        id: 'openai',
+        model: openaiModel,
+        localFree: false,
+        run: (spoken, out) => this.generateOpenAITTS(spoken, out, voiceOverride)
+      });
+    }
+    if (this.localTtsUrl) {
+      pool.push({
+        id: 'local_tts',
+        model: this.localTtsModel,
+        localFree: true,
+        run: (spoken, out) => this.generateLocalOpenAITTS(spoken, out, voiceOverride)
+      });
+    }
+    if (this.edgeTtsVoice) {
+      pool.push({
+        id: 'edge_tts',
+        model: voiceOverride || this.edgeTtsVoice,
+        localFree: true,
+        run: (spoken, out) => this.generateEdgeTTS(spoken, out, voiceOverride)
+      });
+    }
+    if (this.piperModelPath) {
+      pool.push({
+        id: 'piper',
+        model: path.basename(this.piperModelPath),
+        localFree: true,
+        run: (spoken, out) => this.generatePiperTTS(spoken, out)
+      });
+    }
+
+    const pref = String(preferred || 'auto').toLowerCase();
+    if (pref === 'local') {
+      const localFirst = pool.filter(item => item.localFree);
+      const rest = pool.filter(item => !item.localFree);
+      return [...localFirst, ...rest];
+    }
+    if (pref && pref !== 'auto') {
+      const chosen = pool.filter(item => item.id === pref);
+      const rest = pool.filter(item => item.id !== pref);
+      return [...chosen, ...rest];
+    }
+    return pool;
+  }
+
+  describeTTSError(providerId, model, error) {
+    const raw = String(error?.message || error || 'Unknown TTS error').replace(/\s+/g, ' ').trim().slice(0, 220);
+    if (providerId === 'openai' && /404|model_not_found|deprecat|retir|not supported/i.test(raw)) {
+      return `OpenAI TTS (${model}) failed: legacy HTTP TTS models are retiring in January 2027 — configure Gemini TTS (GEMINI_API_KEY), ElevenLabs, or local Kokoro TTS. Details: ${raw}`;
+    }
+    return `${providerId} (${model}) failed: ${raw}`;
+  }
+
+  async generateTTSAudio(text, outputPath, options = {}) {
+    this.logger.info('Generating TTS audio...');
+    this.lastNarrationResult = null;
+    const settings = await this.getStudioMediaSettings();
+    const lexicon = options.pronunciationLexicon !== undefined ? options.pronunciationLexicon : settings.pronunciationLexicon;
+    const spokenText = applyPronunciationLexicon(text, lexicon);
+    const preferred = options.ttsProvider || settings.ttsProvider || 'auto';
+    const voiceOverride = options.ttsVoice || settings.ttsVoice || null;
+    const candidates = this.buildTTSCandidates(preferred, voiceOverride);
+
+    if (!candidates.length) {
+      const generatedPath = await this.simulateTTSGeneration(spokenText, outputPath);
+      this.lastNarrationResult = {
+        status: 'unavailable',
+        path: generatedPath,
+        provider: 'simulation',
+        model: null,
+        externalTaskId: null,
+        generatedAt: new Date().toISOString(),
+        simulated: true,
+        lexiconApplied: spokenText !== String(text ?? ''),
+        cost: { provider: 'simulation', amount: 0, currency: 'USD', invoiceRequired: false }
+      };
+      return generatedPath;
+    }
+
+    const ordered = options.allowFallback === false ? candidates.slice(0, 1) : candidates;
+    const providerFailures = [];
+    for (const [index, candidate] of ordered.entries()) {
+      try {
+        const generatedPath = await candidate.run(spokenText, outputPath);
+        const usable = await this.isUsableAudioFile(generatedPath);
+        if (!usable) {
+          throw new Error('Provider returned an empty or unusable audio file');
+        }
+        this.lastNarrationResult = {
+          status: 'ready',
+          path: generatedPath,
+          provider: candidate.id,
+          model: candidate.model,
+          externalTaskId: null,
+          generatedAt: new Date().toISOString(),
+          simulated: false,
+          lexiconApplied: spokenText !== String(text ?? ''),
+          fallbackFrom: index > 0 ? ordered[0].id : null,
+          providerFailures,
+          cost: {
+            provider: candidate.id,
+            amount: candidate.localFree ? 0 : null,
+            currency: candidate.localFree ? 'USD' : null,
+            invoiceRequired: !candidate.localFree
+          }
+        };
+        return generatedPath;
+      } catch (error) {
+        const summary = this.describeTTSError(candidate.id, candidate.model, error);
+        providerFailures.push(summary);
+        if (index < ordered.length - 1) {
+          this.logger.warn(`${summary} Falling back to ${ordered[index + 1].id}.`);
+        }
+      }
+    }
+
+    const primary = ordered[0];
+    const finalMessage = providerFailures.join(' | ');
+    this.lastNarrationResult = {
+      status: 'failed',
+      path: null,
+      provider: primary.id,
+      model: primary.model,
+      externalTaskId: null,
+      generatedAt: new Date().toISOString(),
+      simulated: false,
+      error: finalMessage,
+      providerFailures,
+      cost: { provider: primary.id, amount: null, currency: null, invoiceRequired: !primary.localFree }
+    };
+    const finalError = new Error(finalMessage);
+    finalError.providerFailures = providerFailures;
+    this.logger.error('TTS generation failed across all configured providers:', finalError);
+    throw finalError;
+  }
+
+  async generateLocalOpenAITTS(text, outputPath, voiceOverride = null) {
     const base = String(this.localTtsUrl || '').replace(/\/+$/, '');
     const endpoint = /\/audio\/speech$/i.test(base)
       ? base
@@ -212,7 +330,7 @@ class AIVideoGenerator {
       url: endpoint,
       data: {
         model: this.localTtsModel,
-        voice: this.localTtsVoice,
+        voice: voiceOverride || this.localTtsVoice,
         input: text,
         response_format: 'mp3'
       },
@@ -233,9 +351,9 @@ class AIVideoGenerator {
     return outputPath;
   }
 
-  async generateEdgeTTS(text, outputPath) {
+  async generateEdgeTTS(text, outputPath, voiceOverride = null) {
     await fs.mkdir(path.dirname(outputPath), { recursive: true });
-    const voice = this.edgeTtsVoice || 'en-US-AndrewNeural';
+    const voice = voiceOverride || this.edgeTtsVoice || 'en-US-AndrewNeural';
     await execFileAsync('edge-tts', ['--voice', voice, '--text', text, '--write-media', outputPath], {
       timeout: 120000
     });
@@ -262,8 +380,9 @@ class AIVideoGenerator {
     return outputPath;
   }
 
-  async generateElevenLabsTTS(text, outputPath) {
-    const url = `https://api.elevenlabs.io/v1/text-to-speech/${this.elevenLabsVoiceId}`;
+  async generateElevenLabsTTS(text, outputPath, voiceOverride = null) {
+    const voiceId = voiceOverride || this.elevenLabsVoiceId;
+    const url = `https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`;
     
     const data = {
       text: text,
@@ -300,24 +419,27 @@ class AIVideoGenerator {
     });
   }
 
-  async generateOpenAITTS(text, outputPath) {
+  async generateOpenAITTS(text, outputPath, voiceOverride = null) {
+    const model = process.env.OPENAI_TTS_MODEL || 'gpt-4o-mini-tts';
+    const voice = voiceOverride || process.env.OPENAI_TTS_VOICE || 'coral';
     const response = await this.openai.audio.speech.create({
-      model: "gpt-4o-mini-tts",
-      voice: "coral",
+      model,
+      voice,
       input: text,
       speed: 1.0
     });
 
     const buffer = Buffer.from(await response.arrayBuffer());
+    await fs.mkdir(path.dirname(outputPath), { recursive: true });
     await fs.writeFile(outputPath, buffer);
 
-    this.logger.info('OpenAI TTS generation complete');
+    this.logger.info(`OpenAI TTS generation complete (${model})`);
     return outputPath;
   }
 
-  async generateGeminiTTS(text, outputPath) {
+  async generateGeminiTTS(text, outputPath, voiceOverride = null) {
     const model = process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts';
-    const voiceName = process.env.GEMINI_TTS_VOICE || 'Kore';
+    const voiceName = voiceOverride || process.env.GEMINI_TTS_VOICE || 'Kore';
 
     const response = await this.gemini.models.generateContent({
       model,
@@ -351,8 +473,9 @@ class AIVideoGenerator {
     this.logger.info(`Generating ${count} visual assets with style: ${style}`);
 
     try {
+      const studioSettings = await this.getStudioMediaSettings();
       if (!this.openai && !this.gemini) {
-        if (this.stockBRoll?.isAvailable() && process.env.STOCK_BROLL_ENABLED !== 'false') {
+        if (this.stockBRoll?.isAvailable() && studioSettings.stockBrollEnabled) {
           const stockPhotos = await this.stockBRoll.fetchForScenes([prompt], {
             mediaType: 'photo',
             orientation: 'landscape',
@@ -554,7 +677,8 @@ class AIVideoGenerator {
       }
 
       // Optional free stock B-roll video clips (Pexels / Pixabay) when configured
-      if (this.stockBRoll?.isAvailable() && process.env.STOCK_BROLL_ENABLED !== 'false') {
+      const studioSettings = await this.getStudioMediaSettings();
+      if (this.stockBRoll?.isAvailable() && studioSettings.stockBrollEnabled) {
         const prompts = [
           script?.hook?.text || script?.title,
           ...((script?.mainContent?.sections || []).map(section => `${section.title || ''} ${typeof section.content === 'string' ? section.content : ''}`))
@@ -605,13 +729,17 @@ class AIVideoGenerator {
         }
       }
 
-      const produced = await this.generateSlideshowVideo(script, visualAssets, audioPath, outputPath, options);
+      const effectiveMotion = options.motionEffect || studioSettings.motionEffect || 'kenburns';
+      const produced = await this.generateSlideshowVideo(script, visualAssets, audioPath, outputPath, {
+        ...options,
+        motionEffect: effectiveMotion
+      });
       this.lastVideoResult = {
         requestedProvider: 'slideshow',
         actualProvider: 'slideshow',
         model: 'local-ffmpeg',
         mode: 'slideshow',
-        motionEffect: options.motionEffect || process.env.VIDEO_MOTION_EFFECT || 'kenburns',
+        motionEffect: effectiveMotion,
         generatedSeconds: 0,
         tasks: [],
         scenes: []
@@ -1170,8 +1298,8 @@ class AIVideoGenerator {
     return Math.max(30, Math.ceil((totalWords / 150) * 60));
   }
 
-  async resolveBgmTrack(options = {}) {
-    const candidate = options.bgmPath || process.env.BGM_TRACK_PATH || null;
+  async resolveBgmTrack(options = {}, studioSettings = null) {
+    const candidate = options.bgmPath || process.env.BGM_TRACK_PATH || studioSettings?.bgmPath || null;
     if (candidate && await this.isUsableAudioFile(candidate)) {
       return candidate;
     }
@@ -1197,12 +1325,15 @@ class AIVideoGenerator {
       ? outputPath.replace(/\.mp4$/i, '_muxed.mp4')
       : outputPath;
 
+    const studioSettings = await this.getStudioMediaSettings();
     const videoInput = options.loopVideo ? ['-stream_loop', '-1', '-i', videoPath] : ['-i', videoPath];
-    const bgmPath = options.disableBgm ? null : await this.resolveBgmTrack(options);
+    const bgmPath = options.disableBgm ? null : await this.resolveBgmTrack(options, studioSettings);
     const captionsPath = options.burnCaptions && options.captionsPath ? options.captionsPath : null;
-    const bgmVolume = Math.min(0.6, Math.max(0.02, Number(options.bgmVolume ?? process.env.BGM_VOLUME ?? 0.16)));
+    const bgmVolume = Math.min(0.6, Math.max(0.02, Number(options.bgmVolume ?? studioSettings.bgmVolume ?? 0.16)));
+    const useLoudnorm = isLoudnormEnabled(studioSettings.stored, options);
+    const loudnormFilter = buildLoudnormFilter(options);
 
-    if (bgmPath || captionsPath) {
+    if (bgmPath || captionsPath || useLoudnorm) {
       const args = ['-y', ...videoInput, '-i', audioPath];
       const filterParts = [];
       let videoMap = '0:v:0';
@@ -1210,18 +1341,22 @@ class AIVideoGenerator {
 
       if (bgmPath) {
         args.push('-stream_loop', '-1', '-i', bgmPath);
-        // Sidechain-duck background music cleanly under narration so voice always stays crisp
+        // Sidechain-duck background music cleanly under narration, then master to -14 LUFS
+        const postMix = useLoudnorm ? loudnormFilter : 'alimiter=limit=0.95';
         filterParts.push(
           `[1:a]asplit=2[voice][sc]`,
           `[2:a]volume=${bgmVolume.toFixed(2)}[music]`,
           `[music][sc]sidechaincompress=threshold=0.03:ratio=6:attack=25:release=350[ducked]`,
-          `[voice][ducked]amix=inputs=2:duration=first:dropout_transition=2,alimiter=limit=0.95[aout]`
+          `[voice][ducked]amix=inputs=2:duration=first:dropout_transition=2,${postMix}[aout]`
         );
+        audioMap = '[aout]';
+      } else if (useLoudnorm) {
+        filterParts.push(`[1:a]${loudnormFilter}[aout]`);
         audioMap = '[aout]';
       }
 
       if (captionsPath) {
-        const burnFilter = buildBurnFilter(captionsPath, options.captionStyle || 'clean-bottom');
+        const burnFilter = buildBurnFilter(captionsPath, options.captionStyle || studioSettings.captionStyle || 'clean-bottom');
         filterParts.push(`[0:v]${burnFilter},format=yuv420p[vout]`);
         videoMap = '[vout]';
       }

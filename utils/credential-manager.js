@@ -14,10 +14,13 @@ async function writePrivateFile(filePath, contents) {
 }
 
 class CredentialManager {
-  constructor() {
+  constructor(options = {}) {
     this.logger = new Logger('CredentialManager');
-    this.credentialsPath = path.join(__dirname, '..', 'config', 'credentials.json');
-    this.tokensPath = path.join(__dirname, '..', 'config', 'tokens.json');
+    this.workspaceId = options.workspaceId || 'default';
+    this.credentialsPath = options.credentialsPath || path.join(__dirname, '..', 'config', 'credentials.json');
+    this.tokensPath = options.tokensPath || path.join(__dirname, '..', 'config', 'tokens.json');
+    this.allowEnvFallback = options.allowEnvFallback !== false;
+    this.quiet = Boolean(options.quiet);
     this.credentials = {};
     this.tokens = {};
   }
@@ -591,6 +594,10 @@ class CredentialManager {
       return true;
     }
 
+    if (!this.allowEnvFallback) {
+      return false;
+    }
+
     // Environment-variable based configuration (see utils/ai-text-service.js)
     const envKeys = [
       ...Object.values(PROVIDERS).map(p => p.envKey),
@@ -601,15 +608,31 @@ class CredentialManager {
   }
 
   hasLocalTTSProvider() {
+    if (this.credentials.localTts?.baseURL || this.credentials.edgeTts?.voice || this.credentials.piper?.modelPath) {
+      return true;
+    }
+    if (!this.allowEnvFallback) return false;
     return Boolean(
-      this.credentials.localTts?.baseURL ||
       process.env.KOKORO_TTS_URL ||
       process.env.LOCAL_TTS_URL ||
-      this.credentials.edgeTts?.voice ||
       process.env.EDGE_TTS_VOICE ||
-      this.credentials.piper?.modelPath ||
       process.env.PIPER_MODEL_PATH
     );
+  }
+
+  getSafeCredentialSummary() {
+    return {
+      workspaceId: this.workspaceId,
+      youtubeConfigured: Boolean(this.credentials.youtube?.client_id),
+      youtubeAuthenticated: Boolean(this.credentials.youtube && this.tokens.youtube),
+      dedicatedAIProvider: Boolean(
+        this.credentials.openai?.apiKey ||
+        this.credentials.gemini?.apiKey ||
+        this.credentials.aiProvider?.provider
+      ),
+      effectiveAIProvider: this.hasAITextProvider(),
+      allowEnvFallback: this.allowEnvFallback
+    };
   }
 
   hasLocalGenerationReady() {
@@ -641,14 +664,18 @@ class CredentialManager {
     const missing = this.getMissingCredentials();
 
     if (missing.length > 0) {
-      console.log(chalk.yellow(`\n⚠️  Missing credentials for: ${missing.join(', ')}`));
-      console.log(chalk.gray('Any one AI provider is enough — run: npm run credentials:setup'));
+      if (!this.quiet) {
+        console.log(chalk.yellow(`\n⚠️  Missing credentials for: ${missing.join(', ')}`));
+        console.log(chalk.gray('Any one AI provider is enough — run: npm run credentials:setup'));
+      }
       return false;
     }
 
     // Validate YouTube tokens
     if (!this.tokens.youtube) {
-      console.log(chalk.yellow('\n⚠️  YouTube authentication required'));
+      if (!this.quiet) {
+        console.log(chalk.yellow('\n⚠️  YouTube authentication required'));
+      }
       return false;
     }
 

@@ -22,6 +22,7 @@
       <p class="sidebar-label" aria-hidden="true">Workspace</p>
       <nav aria-label="Main navigation">
         <button class="nav-item active" data-view="overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7.5" height="9.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="5.5" rx="1.5"/><rect x="13.5" y="11.5" width="7.5" height="9.5" rx="1.5"/><rect x="3" y="15.5" width="7.5" height="5.5" rx="1.5"/></svg> Overview</button>
+        <button class="nav-item" data-view="portfolio"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="8" height="7" rx="1.5"/><rect x="13.5" y="4" width="8" height="7" rx="1.5"/><rect x="2.5" y="13.5" width="8" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="8" height="7" rx="1.5"/></svg> Multi-channel <b id="portfolio-badge" class="badge hidden">1</b></button>
         <button class="nav-item" data-view="operator"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1 2.1"/></svg> Autonomous operator</button>
         <button class="nav-item" data-view="pipeline"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h10M4 12h16M4 18h7"/><circle cx="17.5" cy="6" r="2"/><circle cx="14.5" cy="18" r="2"/></svg> Pipeline <b id="review-badge" class="badge hidden">0</b></button>
         <button class="nav-item" data-view="radar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="M12 12l6.4-6.4"/></svg> Outlier radar <b id="radar-badge" class="badge hidden">0</b></button>
@@ -44,6 +45,10 @@
           <h1 id="view-title">Know what happens next.</h1>
         </div>
         <div class="top-actions">
+          <div class="workspace-switcher-box">
+            <select id="workspace-switcher" aria-label="Switch active channel workspace" title="Active channel workspace"></select>
+            <button id="new-workspace-button" class="icon-button small" type="button" title="New channel workspace" aria-label="Create channel workspace">＋</button>
+          </div>
           <button id="refresh-button" class="icon-button" title="Refresh dashboard" aria-label="Refresh dashboard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 11-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
           <button id="generate-button" class="button primary">＋ Create video</button>
         </div>
@@ -84,6 +89,24 @@
             <div id="notification-list" class="activity-list"></div>
           </article>
         </div>
+      </section>
+
+      <section id="portfolio-view" class="view">
+        <div class="split-heading">
+          <div>
+            <h2>Multi-Channel Command Center</h2>
+            <p>Isolated workspaces for credentials, strategies, budgets, pipelines, approvals, and channel learning.</p>
+          </div>
+          <button id="portfolio-create-button" type="button" class="button primary">＋ New channel workspace</button>
+        </div>
+        <div class="stats-grid">
+          <article class="stat"><span>Active channels</span><strong id="portfolio-stat-channels">—</strong><small>isolated SQLite &amp; credential stores</small></article>
+          <article class="stat"><span>Portfolio published</span><strong id="portfolio-stat-published">—</strong><small>across all workspaces</small></article>
+          <article class="stat"><span>Awaiting review</span><strong id="portfolio-stat-review">—</strong><small>fail-closed per channel</small></article>
+          <article class="stat"><span>Readiness verified</span><strong id="portfolio-stat-ready">—</strong><small>channels cleared for autonomy</small></article>
+        </div>
+        <p id="portfolio-policy" class="callout">Each channel workspace maintains its own database, OAuth tokens, readiness checks, budget caps, and approved learnings—nothing crosses between channels.</p>
+        <div id="portfolio-list" class="portfolio-grid"></div>
       </section>
 
       <section id="operator-view" class="view">
@@ -300,12 +323,22 @@
           <div class="settings-row">
             <label class="toggle"><input id="approval-required" type="checkbox"><span></span> Require approval before scheduling</label>
             <label class="toggle"><input id="notifications-enabled" type="checkbox"><span></span> Save operator notifications</label>
+            <label class="toggle"><input id="stock-broll-enabled" type="checkbox"><span></span> Use free Pexels/Pixabay stock B-roll when configured</label>
+            <label class="toggle"><input id="audio-loudnorm" type="checkbox"><span></span> Master narration &amp; BGM to -14 LUFS broadcast loudness</label>
           </div>
           <div class="form-grid video-provider-settings">
+            <label><span>AI text model override <small>(optional)</small></span><input name="aiTextModel" maxlength="120" placeholder="Uses provider default"><small id="text-provider-status">Text provider is resolved from your configured keys.</small></label>
+            <label><span>Narration (TTS) provider</span><select name="ttsProvider"><option value="auto">Automatic · ordered fallback</option><option value="local">Prefer 100% local TTS first</option><option value="elevenlabs">ElevenLabs (Eleven v4)</option><option value="gemini">Google Gemini TTS</option><option value="openai">OpenAI TTS</option><option value="local_tts">Kokoro / Local OpenAI TTS</option><option value="edge_tts">Edge-TTS CLI</option><option value="piper">Piper Local TTS</option></select><small id="tts-provider-status">Falls back automatically across configured real TTS providers.</small></label>
+            <label><span>Preferred TTS voice <small>(optional)</small></span><input name="ttsVoice" maxlength="120" placeholder="e.g., Kore, af_heart, en-US-AndrewNeural"></label>
+            <label><span>Default caption style</span><select name="defaultCaptionStyle"><option value="clean-bottom">Clean Editorial</option><option value="kinetic-pop">Kinetic Pop (Shorts)</option><option value="karaoke-bold">Karaoke Bold</option><option value="classic-srt">Classic SRT</option></select></label>
+            <label><span>Default local motion</span><select name="videoMotionEffect"><option value="kenburns">Ken Burns zoom &amp; pan</option><option value="static">Static crossfade</option></select></label>
             <label><span>Video provider</span><select name="videoProvider"><option value="slideshow">Local slideshow · no provider cost</option><option value="auto">Automatic capability routing</option><option value="seedance">ByteDance Seedance 2.5</option><option value="minimax_h3">MiniMax H3</option><option value="google_omni">Google Gemini Omni 1.2 Flash</option><option value="kling">Kuaishou Kling 4.0</option><option value="wan">Alibaba Wan 3.0</option></select><small id="video-provider-status">Provider credentials are checked at runtime.</small></label>
             <label><span>Generation mode</span><select name="videoGenerationMode"><option value="hybrid">Hybrid · generated clips + local assembly</option><option value="slideshow">Local slideshow only</option></select></label>
             <label><span>Clip duration</span><input name="videoClipDuration" type="number" min="3" max="30" step="1"></label>
             <label><span>Paid seconds cap</span><input name="videoMaxGeneratedSeconds" type="number" min="0" max="600" step="1"><small>Maximum provider-generated seconds per production.</small></label>
+            <label><span>Background music track path <small>(optional)</small></span><input name="bgmTrackPath" maxlength="500" placeholder="data/audio/bed.mp3 — auto-ducked under voice"></label>
+            <label><span>Music ducking bed volume</span><input name="bgmVolume" type="number" min="0.02" max="0.60" step="0.02" value="0.16"><small>0.02–0.60 before sidechain ducking.</small></label>
+            <label class="full-row"><span>Pronunciation lexicon <small>(spoken-only — preserves visible captions &amp; translated brand names)</small></span><textarea name="pronunciationLexicon" rows="3" maxlength="8000" class="mono-textarea" placeholder="SQLite = sequel lite&#10;MCP = M C P&#10;darkzOGx = darkz O G x"></textarea><small>One rule per line (term = spoken pronunciation). Rewrites TTS synthesis and protects proper nouns across 10-language dubs.</small></label>
           </div>
           <div class="form-actions"><button type="submit" class="button primary">Save channel setup</button><button id="api-key-button" type="button" class="button secondary">Set dashboard API key</button></div>
         </form>
@@ -350,6 +383,26 @@
       <label><span>Why it is worth making</span><textarea name="rationale" rows="2"></textarea></label>
       <label><span>Format</span><select name="style"><option value="explainer">Explainer</option><option value="tutorial">Tutorial</option><option value="list">List</option><option value="review">Review</option><option value="story">Story</option></select></label>
       <div class="form-actions"><button type="submit" class="button primary">Add to backlog</button><button type="button" class="button ghost" data-close>Cancel</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="workspace-dialog" class="dialog">
+    <form id="workspace-form" method="dialog">
+      <div class="dialog-heading"><div><p class="eyebrow">MULTI-CHANNEL WORKSPACE</p><h2>Create channel workspace</h2></div><button type="button" class="close-button" data-close>×</button></div>
+      <div class="form-grid two">
+        <label><span>Channel name</span><input name="name" maxlength="80" placeholder="e.g., AI Engineering Brief" required></label>
+        <label><span>Workspace ID <small>(optional)</small></span><input name="slug" maxlength="48" placeholder="ai-engineering-brief"></label>
+      </div>
+      <label><span>Channel goal / mandate</span><textarea name="goal" rows="2" maxlength="500" placeholder="What audience problem does this channel solve?"></textarea></label>
+      <div class="form-grid two">
+        <label><span>Target audience</span><input name="targetAudience" maxlength="300" placeholder="Developers, founders, curious builders"></label>
+        <label><span>Default format</span><select name="defaultStyle"><option value="explainer">Explainer</option><option value="tutorial">Tutorial</option><option value="list">List</option><option value="review">Review</option><option value="story">Story</option></select></label>
+        <label><span>Monthly budget <small>(optional)</small></span><input name="monthlyBudget" type="number" min="0" step="1" placeholder="150"></label>
+        <label><span>Budget currency</span><select name="outcomeCurrency"><option value="USD">USD</option><option value="EUR">EUR</option><option value="GBP">GBP</option><option value="CAD">CAD</option><option value="AUD">AUD</option></select></label>
+      </div>
+      <label class="toggle"><input id="workspace-isolated-creds" name="isolatedCredentials" type="checkbox"><span></span> Strict key isolation (do not inherit global .env AI keys; YouTube OAuth is always isolated)</label>
+      <p class="callout">New workspaces start with human approval required and scheduled automation paused until verified.</p>
+      <div class="form-actions"><button type="submit" class="button primary">Create &amp; switch</button><button type="button" class="button ghost" data-close>Cancel</button></div>
     </form>
   </dialog>
 

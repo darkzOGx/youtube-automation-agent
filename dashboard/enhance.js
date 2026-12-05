@@ -13,7 +13,7 @@
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   const MINI_LABELS = {
-    overview: 'Home', operator: 'Operator', pipeline: 'Pipeline', radar: 'Radar',
+    overview: 'Home', portfolio: 'Channels', operator: 'Operator', pipeline: 'Pipeline', radar: 'Radar',
     calendar: 'Calendar', analytics: 'Stats', engagement: 'Audience', readiness: 'Checks', settings: 'Setup'
   };
   function ensureMiniLabels() {
@@ -32,6 +32,7 @@
   /* ---------- 1. View choreography ---------- */
   const VIEW_META = {
     overview: ['OPERATOR OVERVIEW', 'Know what happens next.', 'Overview'],
+    portfolio: ['MULTI-CHANNEL COMMAND CENTER', 'Run every channel with strict isolation.', 'Multi-channel'],
     operator: ['AUTONOMOUS OPERATOR', 'Give YouTube Automation Agent the strategy.', 'Operator'],
     pipeline: ['CONTENT OPERATIONS', 'From idea to published.', 'Pipeline'],
     radar: ['OUTLIER RADAR', 'Find proven demand before producing.', 'Outlier Radar'],
@@ -124,6 +125,9 @@
     });
     cmds.push(
       action('Create video', 'Queue a new generation job', '#generate-button', 'generate new video create'),
+      action('Create channel workspace', 'Add an isolated multi-channel workspace', '#new-workspace-button', 'channel workspace multi portfolio new'),
+      action('Scan outlier opportunities', 'Discover 2.5x–10x breakout topics', '#radar-scan-button', 'outlier radar scan competitor demand'),
+      action('Sync audience comments', 'Pull latest YouTube comments', '#engagement-sync-button', 'comments audience engagement sync'),
       action('Add backlog idea', 'Save a topic for later', '#add-idea-button', 'idea backlog topic'),
       action('Run verified readiness check', 'Prove the production path', '#run-readiness-button', 'readiness verify dry run check'),
       ui.state?.system?.automationPaused
@@ -223,7 +227,7 @@
       return;
     }
     if (chordArmed) {
-      const map = { o: 'overview', p: 'pipeline', c: 'calendar', a: 'analytics', r: 'readiness', s: 'settings', d: 'operator' };
+      const map = { o: 'overview', m: 'portfolio', p: 'pipeline', x: 'radar', c: 'calendar', a: 'analytics', e: 'engagement', r: 'readiness', s: 'settings', d: 'operator' };
       const view = map[event.key.toLowerCase()];
       chordArmed = false;
       clearTimeout(chordTimer);
