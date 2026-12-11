@@ -1,54 +1,41 @@
 const fs = require('fs').promises;
 const path = require('path');
 const os = require('os');
-const sharp = require('sharp');
 const { runFFmpeg, checkFFmpeg } = require('./ffmpeg');
 const { Logger } = require('./logger');
+const { OperatorService } = require('./operator-service');
+const { ProvenanceService } = require('./provenance-service');
 
-async function createDemoThumbnail(filePath, title, subtitle, bgHex, accentHex) {
-  await fs.mkdir(path.dirname(filePath), { recursive: true });
-  const escape = v => String(v || '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">
-    <defs>
-      <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0%" stop-color="${bgHex}"/>
-        <stop offset="100%" stop-color="#090d16"/>
-      </linearGradient>
-    </defs>
-    <rect width="1280" height="720" fill="url(#g)"/>
-    <rect x="64" y="64" width="240" height="44" rx="22" fill="${accentHex}"/>
-    <text x="184" y="93" text-anchor="middle" fill="#090d16" font-family="Arial, sans-serif" font-size="22" font-weight="800">SANDBOX DEMO</text>
-    <text x="64" y="340" fill="#ffffff" font-family="Arial, sans-serif" font-size="74" font-weight="900">${escape(title.slice(0, 26))}</text>
-    <text x="64" y="425" fill="${accentHex}" font-family="Arial, sans-serif" font-size="52" font-weight="800">${escape(subtitle.slice(0, 34))}</text>
-    <text x="64" y="640" fill="#cbd5e1" font-family="Arial, sans-serif" font-size="28">Interactive preview · Publishing disabled in demo mode</text>
-  </svg>`;
-  await sharp(Buffer.from(svg)).png().toFile(filePath);
-  return filePath;
-}
+async function createDemoAssets(dir, name, duration, canEncode) {
+  const thumbnail = path.join(dir, `demo_${name}.jpg`);
+  await fs.copyFile(path.join(__dirname, '..', 'assets', 'demo', 'artwork', `${name}.jpg`), thumbnail);
+  const video = path.join(dir, `demo_${name}.mp4`);
+  const captions = path.join(dir, `demo_${name}.srt`);
+  await fs.writeFile(captions, '1\n00:00:00,000 --> 00:00:03,000\nSandbox preview · AI-generated artwork\n', 'utf8');
 
-async function createDemoMediaPair(dir, baseName, colorHex = '#1e3a5f') {
-  const videoPath = path.join(dir, `${baseName}.mp4`);
-  const audioPath = path.join(dir, `${baseName}.mp3`);
-  const captionsPath = path.join(dir, `${baseName}.srt`);
-  await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(captionsPath, '1\n00:00:00,000 --> 00:00:03,000\nInteractive sandbox preview video.\n', 'utf8');
-
-  if (await checkFFmpeg()) {
+  // Local, silent still previews. No narration provider or external media is used.
+  const assets = {
+    thumbnail: { path: thumbnail, origin: 'generated', containsSyntheticMedia: true },
+    captions: { path: captions },
+    audio: {
+      intentionalSilence: true, silenceReason: 'Silent sandbox preview with AI-generated artwork.',
+      silenceConfirmedAt: new Date().toISOString()
+    },
+    finalVideo: { simulated: true }
+  };
+  if (canEncode) {
     try {
       await runFFmpeg([
-        '-y', '-f', 'lavfi', '-i', `color=c=${colorHex}:s=640x360:r=24:d=3`,
-        '-f', 'lavfi', '-i', 'sine=frequency=330:duration=3',
-        '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', videoPath
+        '-y', '-loop', '1', '-framerate', '1', '-i', thumbnail, '-t', String(duration),
+        '-vf', 'scale=640:360', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'veryfast',
+        '-tune', 'stillimage', '-movflags', '+faststart', video
       ]);
-      await runFFmpeg(['-y', '-f', 'lavfi', '-i', 'sine=frequency=330:duration=3', '-c:a', 'libmp3lame', audioPath]);
-      return { videoPath, audioPath, captionsPath, simulated: false };
+      assets.finalVideo = { path: video, simulated: false, duration, provider: 'slideshow', model: 'local-ffmpeg' };
     } catch (_error) {
-      // Fallback if FFmpeg cannot encode
+      // Thumbnail-only mode also works on machines without an H.264 encoder.
     }
   }
-  await fs.writeFile(`${videoPath}.info`, JSON.stringify({ demo: true }));
-  await fs.writeFile(`${audioPath}.info`, JSON.stringify({ demo: true }));
-  return { videoPath: `${videoPath}.info`, audioPath: `${audioPath}.info`, captionsPath, simulated: true };
+  return assets;
 }
 
 class DemoSeedService {
@@ -57,9 +44,7 @@ class DemoSeedService {
   }
 
   async createIsolatedDemoDir() {
-    const dir = path.join(os.tmpdir(), `yaa-demo-${process.pid}`);
-    await fs.mkdir(dir, { recursive: true });
-    return dir;
+    return fs.mkdtemp(path.join(os.tmpdir(), `yaa-demo-${process.pid}-`));
   }
 
   async seed(db, assetsDir) {
@@ -67,13 +52,13 @@ class DemoSeedService {
     await fs.mkdir(assetsDir, { recursive: true });
 
     await db.saveChannelProfile({
-      channel_name: 'Forgotten Engineering Lab (Demo)',
+      channelName: 'Engineering Lab',
       goal: 'Explore the full operator workflow safely in interactive sandbox mode.',
-      target_audience: 'Engineers, builders, and curious documentary viewers',
-      brand_voice: 'Clear, vivid documentary storytelling grounded in archives',
-      default_style: 'story',
-      call_to_action: 'Subscribe for weekly deep-dives into engineering history.',
-      visual_style: 'Archival moody engineering photography with crisp amber accents',
+      targetAudience: 'Engineers, builders, and curious documentary viewers',
+      brandVoice: 'Clear, vivid documentary storytelling grounded in archives',
+      defaultStyle: 'story',
+      callToAction: 'Subscribe for weekly deep-dives into engineering history.',
+      visualStyle: 'Archival moody engineering photography with crisp amber accents',
       timezone: 'America/Chicago'
     });
 
@@ -96,148 +81,105 @@ class DemoSeedService {
       status: 'active'
     });
 
-    const thumb1 = await createDemoThumbnail(
-      path.join(assetsDir, 'demo_concorde_thumb.png'),
-      'WHY CONCORDE',
-      'REALLY ENDED',
-      '#1e293b',
-      '#f59e0b'
-    );
-    const thumb2 = await createDemoThumbnail(
-      path.join(assetsDir, 'demo_tunnel_thumb.png'),
-      'SECRET SUBWAY',
-      'BUILT IN 1870',
-      '#172554',
-      '#38bdf8'
-    );
-
-    const media1 = await createDemoMediaPair(assetsDir, 'demo_concorde', '#1e293b');
-    const media2 = await createDemoMediaPair(assetsDir, 'demo_tunnel', '#172554');
+    const canEncode = await checkFFmpeg();
+    const operator = new OperatorService(db);
+    const provenance = new ProvenanceService(db);
     const now = Date.now();
+    const minutesAgo = minutes => new Date(now - minutes * 60000).toISOString();
 
-    const prod1Id = 'demo_prod_concorde';
-    const prod1 = {
-      id: prod1Id,
-      status: 'needs_review',
-      strategy: {
-        topic: 'Why the Concorde Was Retired Even Though Passengers Loved It',
-        angle: 'The real economics of Mach 2 fuel burn and sonic boom routes',
-        targetAudience: 'Aviation and engineering enthusiasts',
-        contentType: 'story',
-        keywords: ['concorde', 'supersonic', 'aviation history', 'engineering']
-      },
+    async function seedVideo({ name, title, description, tags, script, duration, age, evidence, scheduled = false }) {
+      const assets = await createDemoAssets(assetsDir, name, duration, canEncode);
+      const completedAt = minutesAgo(age);
+      const video = {
+        id: `demo_prod_${name}`,
+        status: 'needs_review',
+        strategy: { topic: title, contentType: 'story', keywords: tags },
+        script: { title, ...script },
+        thumbnail: { ...assets.thumbnail, dimensions: { width: 1280, height: 720 } },
+        seo: { title, description, tags },
+        assets,
+        timeline: { startedAt: minutesAgo(age + 4), completedAt },
+        priority: 75,
+        estimatedDuration: assets.finalVideo.duration ? `0:${duration}` : null,
+        scheduledPublishTime: new Date(now + (scheduled ? 2 : 1) * 86400000).toISOString()
+      };
+      video.provenance = provenance.build({ ...evidence, containsSyntheticMedia: true });
+      const quality = await operator.runQualityChecks(video);
+      const approved = scheduled && quality.passed;
+      if (approved) video.status = 'scheduled';
+      if (!quality.passed) video.status = 'needs_attention';
+      await db.saveProductionData(video);
+      // SQLite's second-resolution creation times would tie during a fast seed.
+      await db.executeQuery('UPDATE productions SET created_at = ? WHERE id = ?', [completedAt, video.id]);
+      await db.saveProductionSnapshot(video);
+      await db.saveContentProvenance(video.id, video.provenance);
+      await db.saveContentReview(video.id, {
+        status: approved ? 'approved' : video.status,
+        editorData: { ...video.seo, factChecked: approved, rightsConfirmed: approved, privacyStatus: 'private' },
+        qualityChecks: quality.checks,
+        reviewNotes: 'Sandbox sample with AI-generated artwork. YouTube publishing is disabled.',
+        reviewedAt: approved ? completedAt : null
+      });
+      if (approved) {
+        await db.saveScheduleEntry({
+          productionId: video.id, title, publishTime: video.scheduledPublishTime,
+          status: 'scheduled', priority: video.priority, metadata: { privacyStatus: 'private', demoSample: true }
+        });
+      }
+      return video;
+    }
+
+    const concorde = await seedVideo({
+      name: 'concorde', title: 'Why the Concorde Really Ended (It Was Not Just Speed)',
+      description: 'A look at fuel burn, sonic boom regulations and the cost of maintaining Concorde.',
+      tags: ['concorde', 'aviation', 'engineering', 'documentary', 'history'],
+      duration: 24, age: 8,
       script: {
-        title: 'Why the Concorde Really Ended (It Was Not Just Speed)',
-        hook: { text: 'At twice the speed of sound, Concorde crossed the Atlantic in under three hours—yet only twenty aircraft were ever built.' },
+        hook: { text: 'At twice the speed of sound, Concorde crossed the Atlantic in hours. Why did the fleet stop at twenty aircraft?' },
         mainContent: {
           sections: [
-            { title: 'The Mach 2 Fuel Equation', content: 'Afterburners drank two tons of fuel just taxiing and climbing to 60,000 feet.' },
-            { title: 'The Overland Sonic Boom Ban', content: 'Restricting supersonic flight to ocean corridors eliminated eighty percent of projected airline routes.' },
-            { title: 'The Final Economics', content: 'When maintenance costs rose after 2000, a tiny fleet could no longer spread spare-part costs.' }
+            { title: 'The Mach 2 Fuel Equation', content: 'Running four engines at supersonic speeds came at a hefty price.' },
+            { title: 'The Overland Sonic Boom Ban', content: 'Sonic boom restrictions meant fewer profitable routes over land.' },
+            { title: 'The Final Economics', content: 'A small fleet had to absorb the rising cost of maintenance.' }
           ]
         },
-        conclusion: { finalThought: 'Engineering brilliance still has to survive unit economics—and modern quiet-boom designs are trying again.' },
-        fullScript: 'At twice the speed of sound, Concorde crossed the Atlantic in under three hours—yet only twenty aircraft were ever built. Afterburners drank two tons of fuel just taxiing and climbing to 60,000 feet. Restricting supersonic flight to ocean corridors eliminated eighty percent of projected airline routes. Engineering brilliance still has to survive unit economics.'
+        conclusion: { finalThought: 'Engineering brilliance still has to survive unit economics.' },
+        fullScript: 'At twice the speed of sound, Concorde crossed the Atlantic in hours. Why did the fleet stop at twenty aircraft? Running four engines at supersonic speeds came at a hefty price. Sonic boom restrictions meant fewer profitable routes over land. A small fleet had to absorb the rising cost of maintenance.'
       },
-      thumbnail: { path: thumb1, dimensions: { width: 1280, height: 720 } },
-      seo: {
-        title: 'Why the Concorde Really Ended (It Was Not Just Speed)',
-        description: 'A verified breakdown of the fuel burn, sonic boom regulations, and maintenance math behind Concorde.',
-        tags: ['concorde', 'aviation', 'engineering', 'documentary', 'history']
-      },
-      assets: {
-        finalVideo: { path: media1.videoPath, simulated: media1.simulated, duration: 24, provider: 'slideshow', model: 'local-ffmpeg' },
-        audio: { path: media1.audioPath, status: 'ready', simulated: media1.simulated, provider: 'local_tts', model: 'kokoro' },
-        captions: { path: media1.captionsPath },
-        thumbnail: { path: thumb1 }
-      },
-      timeline: {
-        startedAt: new Date(now - 245000).toISOString(),
-        completedAt: new Date(now - 30000).toISOString()
-      },
-      priority: 85,
-      estimatedDuration: '6:14',
-      scheduledPublishTime: new Date(now + 86400000).toISOString()
-    };
-
-    await db.saveProductionData(prod1);
-    await db.saveProductionSnapshot(prod1);
-    await db.saveContentReview(prod1Id, {
-      status: 'needs_review',
-      editorData: {
-        title: prod1.seo.title,
-        description: prod1.seo.description,
-        tags: prod1.seo.tags,
-        factChecked: false,
-        rightsConfirmed: false,
-        privacyStatus: 'private'
-      },
-      qualityChecks: [
-        { name: 'Real MP4 container verified', passed: !media1.simulated, blocking: true, detail: 'Local sandbox sample MP4.' },
-        { name: 'Narration audio ready', passed: !media1.simulated, blocking: true, detail: 'Sandbox local TTS audio.' },
-        { name: 'Evidence Desk claims linked', passed: true, blocking: false, detail: '2/2 claims linked to archival sources.' }
-      ],
-      reviewNotes: 'Demo production ready to explore in Review Studio, Feed Simulator, Run Receipt, Export Pack, and Localization Studio.'
-    });
-
-    await db.replaceProductionScenes(prod1Id, [
-      {
-        id: 'demo_scene_1', position: 0, label: 'Hook',
-        scriptText: prod1.script.hook.text, prompt: 'Concorde taking off at dusk, archival documentary lighting',
-        duration: 8, assetType: 'image', assetOrigin: 'generated', assetPath: thumb1, audioPath: media1.audioPath,
-        narrationProvider: 'local_tts', narrationModel: 'kokoro', narrationStatus: 'current',
-        narrationCost: { provider: 'local_tts', amount: 0, currency: 'USD', invoiceRequired: false },
-        provider: 'slideshow', model: 'local-ffmpeg', status: 'ready', rightsConfirmed: true,
-        actualCost: { provider: 'slideshow', amount: 0, currency: 'USD', invoiceRequired: false }
-      },
-      {
-        id: 'demo_scene_2', position: 1, label: 'The Mach 2 Fuel Equation',
-        scriptText: prod1.script.mainContent.sections[0].content, prompt: 'Jet turbine engineering blueprint close-up',
-        duration: 8, assetType: 'image', assetOrigin: 'generated', assetPath: thumb1, audioPath: media1.audioPath,
-        narrationProvider: 'local_tts', narrationModel: 'kokoro', narrationStatus: 'current',
-        narrationCost: { provider: 'local_tts', amount: 0, currency: 'USD', invoiceRequired: false },
-        provider: 'slideshow', model: 'local-ffmpeg', status: 'ready', rightsConfirmed: true,
-        actualCost: { provider: 'slideshow', amount: 0, currency: 'USD', invoiceRequired: false }
-      },
-      {
-        id: 'demo_scene_3', position: 2, label: 'The Overland Sonic Boom Ban',
-        scriptText: prod1.script.mainContent.sections[1].content, prompt: 'Transatlantic flight corridor map over ocean',
-        duration: 8, assetType: 'image', assetOrigin: 'generated', assetPath: thumb1, audioPath: media1.audioPath,
-        narrationProvider: 'local_tts', narrationModel: 'kokoro', narrationStatus: 'current',
-        narrationCost: { provider: 'local_tts', amount: 0, currency: 'USD', invoiceRequired: false },
-        provider: 'slideshow', model: 'local-ffmpeg', status: 'ready', rightsConfirmed: true,
-        actualCost: { provider: 'slideshow', amount: 0, currency: 'USD', invoiceRequired: false }
-      }
-    ]);
-
-    if (db.saveContentProvenance) {
-      await db.saveContentProvenance(prod1Id, {
+      evidence: {
         sources: [
           {
             id: 'src_nasa_boom', title: 'NASA Supersonic Flight & Sonic Boom Archive',
             url: 'https://www.nasa.gov/aeronautics/', sourceType: 'official', publisher: 'NASA',
-            verified: true, notes: 'Demo archival reference.'
+            status: 'verified', notes: 'Sample verification for the sandbox.'
           },
           {
             id: 'src_museum_concorde', title: 'Smithsonian Air & Space Concorde Fact Sheet',
             url: 'https://airandspace.si.edu/', sourceType: 'official', publisher: 'Smithsonian',
-            verified: true, notes: 'Fleet count (20 aircraft built).'
+            status: 'verified', notes: 'Sample verification for the sandbox.'
           }
         ],
         claims: [
           { id: 'claim_1', text: 'Only 20 Concorde aircraft were ever built.', sourceIds: ['src_museum_concorde'], status: 'supported' },
           { id: 'claim_2', text: 'Overland sonic boom bans restricted supersonic routes to ocean corridors.', sourceIds: ['src_nasa_boom'], status: 'supported' }
-        ],
-        containsSyntheticMedia: false,
-        status: 'verified',
-        summary: { totalClaims: 2, supportedClaims: 2, unresolvedClaims: 0 }
-      });
-    }
+        ]
+      }
+    });
 
-    await db.replaceShortClips(prod1Id, [
+    const opening = [{ title: 'Hook', content: concorde.script.hook.text }, ...concorde.script.mainContent.sections.slice(0, 2)];
+    await db.replaceProductionScenes(concorde.id, opening.map(({ title, content }, index) => ({
+      id: `demo_scene_${index + 1}`, label: title, scriptText: content, duration: 8,
+      prompt: 'Concorde flying over sunlit clouds at dusk',
+      assetType: 'image', assetOrigin: 'generated', assetPath: concorde.assets.thumbnail.path,
+      containsSyntheticMedia: true, narrationStatus: 'intentional_silence',
+      provider: 'slideshow', model: 'local-ffmpeg', status: 'ready', rightsConfirmed: true,
+      actualCost: { provider: 'slideshow', amount: 0, currency: 'USD', invoiceRequired: false }
+    })));
+
+    await db.replaceShortClips(concorde.id, [
       {
         title: 'Why Only 20 Concordes Were Ever Built',
-        description: 'The Mach 2 fuel and route math explained in 30 seconds. #Shorts',
+        description: 'The Mach 2 fuel problem in 16 seconds. #Shorts',
         tags: ['concorde', 'aviation', 'Shorts'],
         sourceSceneIds: ['demo_scene_1', 'demo_scene_2'],
         startSeconds: 0, duration: 16, layout: 'blur', captionStyle: 'kinetic-pop',
@@ -245,7 +187,7 @@ class DemoSeedService {
       },
       {
         title: 'The Law That Killed Supersonic Flights Over Land',
-        description: 'How sonic boom restrictions erased 80% of planned routes. #Shorts',
+        description: 'How sonic boom restrictions limited supersonic routes. #Shorts',
         tags: ['supersonic', 'engineering', 'Shorts'],
         sourceSceneIds: ['demo_scene_3'],
         startSeconds: 16, duration: 8, layout: 'crop', captionStyle: 'karaoke-bold',
@@ -253,45 +195,81 @@ class DemoSeedService {
       }
     ]);
 
+    const translatedLines = [
+      'Al doble de la velocidad del sonido, el Concorde cruzaba el Atlántico en horas. ¿Por qué solo se construyeron veinte aviones?',
+      'Mantener cuatro motores a velocidades supersónicas resultaba muy costoso.',
+      'Las restricciones sobre el estampido sónico reducían el número de rutas terrestres rentables.'
+    ];
+    const spanishCaptions = path.join(assetsDir, 'demo_concorde_es.srt');
+    await fs.writeFile(spanishCaptions, '1\n00:00:00,000 --> 00:00:03,000\nVista previa de prueba · Imagen generada por IA\n', 'utf8');
     await db.upsertProductionLocalization({
-      productionId: prod1Id,
+      productionId: concorde.id,
       languageCode: 'es',
       languageName: 'Spanish',
       status: 'ready_for_review',
       translatedTitle: 'Por qué terminó realmente el Concorde (no fue solo la velocidad)',
-      translatedDescription: 'Un análisis verificado del consumo de combustible, las normas supersónicas y los costos detrás del Concorde.',
+      translatedDescription: 'El consumo de combustible, las normas sobre el estampido sónico y los costos de mantenimiento del Concorde.',
       translatedTags: ['concorde', 'aviacion', 'ingenieria', 'historia'],
-      sceneTranslations: [
-        { sceneId: 'demo_scene_1', position: 0, label: 'Hook', duration: 8, sourceText: prod1.script.hook.text, translatedText: 'Al doble de la velocidad del sonido, el Concorde cruzaba el Atlántico en menos de tres horas, pero solo se construyeron veinte aviones.' }
-      ],
-      captionsSrtPath: media1.captionsPath,
+      sceneTranslations: opening.map(({ title, content }, position) => ({
+        sceneId: `demo_scene_${position + 1}`, position, label: title, duration: 8, narrationStatus: 'intentional_silence',
+        sourceText: content, translatedText: translatedLines[position]
+      })),
+      captionsSrtPath: spanishCaptions,
       translationProvider: 'sandbox',
       translationModel: 'demo-preview',
       costEvidence: { reusedVisualsCreditsSaved: true, estimatedAdditionalVideoSpend: 0 },
-      preservedChecks: { sourceNotMutated: true, sceneCountMatches: true, syntheticMediaDisclosurePreserved: false, claimsCount: 2 },
+      preservedChecks: { sourceNotMutated: true, sceneCountMatches: true, syntheticMediaDisclosurePreserved: true, intentionalSilencePreserved: true, claimsCount: 2 },
       handoffNotes: 'Demo Spanish package — edit, approve, or test publishing flow in your own instance.'
     });
 
-    // Second demo production (approved)
-    const prod2Id = 'demo_prod_subway';
-    const prod2 = {
-      id: prod2Id,
-      status: 'scheduled',
-      strategy: { topic: 'The Secret Pneumatic Subway Built Under Broadway in 1870', contentType: 'story', keywords: ['nyc', 'subway', 'history'] },
-      script: { title: 'The Secret Pneumatic Subway Built Under Broadway in 1870', fullScript: 'In 1870, Alfred Ely Beach secretly dug a velvet-lined pneumatic subway tunnel beneath Broadway in just 58 nights.' },
-      thumbnail: { path: thumb2, dimensions: { width: 1280, height: 720 } },
-      seo: { title: 'The Secret Pneumatic Subway Built Under Broadway in 1870', description: 'How Alfred Ely Beach built New York’s first subway in 58 nights.', tags: ['nyc', 'engineering', 'history'] },
-      assets: { finalVideo: { path: media2.videoPath, simulated: media2.simulated, duration: 18, provider: 'slideshow', model: 'local-ffmpeg' }, audio: { path: media2.audioPath, status: 'ready', simulated: media2.simulated, provider: 'local_tts', model: 'kokoro' }, thumbnail: { path: thumb2 } },
-      timeline: { startedAt: new Date(now - 500000).toISOString(), completedAt: new Date(now - 310000).toISOString() },
-      priority: 75, estimatedDuration: '5:20', scheduledPublishTime: new Date(now + 2 * 86400000).toISOString()
-    };
-    await db.saveProductionData(prod2);
-    await db.saveProductionSnapshot(prod2);
-    await db.saveContentReview(prod2Id, {
-      status: 'approved',
-      editorData: { title: prod2.seo.title, description: prod2.seo.description, tags: prod2.seo.tags, factChecked: true, rightsConfirmed: true, privacyStatus: 'private' },
-      qualityChecks: [], reviewedAt: new Date().toISOString()
+    const ocean = await seedVideo({
+      name: 'ocean', title: 'How Underwater Data Centers Keep Servers Cool',
+      description: 'Inside a sealed server pod, from the heat exchanger to the cable that connects it to land.',
+      tags: ['data centers', 'ocean', 'engineering'], duration: 16, age: 36,
+      script: {
+        fullScript: 'A data center on the seafloor trades one engineering problem for another. How do you move the heat out while keeping seawater away from the electronics? Follow the cable from shore and explore the cooling system inside the sealed pod.'
+      }
     });
+    const bridge = await seedVideo({
+      name: 'bridge', title: 'How the Golden Gate Bridge Stands Up to Earthquakes',
+      description: 'How engineers allow a suspension bridge to move while protecting its structure.',
+      tags: ['Golden Gate Bridge', 'seismic design', 'engineering'], duration: 20, age: 65,
+      script: {
+        fullScript: 'Look up from the deck to the tops of the two towers. What happens when the ground on one side of the strait starts moving? Seismic retrofits let the bridge absorb energy. Follow the load from the deck to the foundations.'
+      },
+      evidence: { claims: [
+        { text: 'Seismic retrofits let the bridge absorb energy.', status: 'pending' },
+        { text: 'The bridge has two towers.', status: 'pending' }
+      ] }
+    });
+    const subway = await seedVideo({
+      name: 'subway', title: 'The Secret Pneumatic Subway Built Under Broadway in 1870',
+      description: 'How Alfred Ely Beach built a pneumatic railway beneath the streets of New York.',
+      tags: ['nyc', 'engineering', 'history'], duration: 18, age: 120, scheduled: true,
+      script: {
+        fullScript: 'In 1870, Alfred Ely Beach built a pneumatic subway beneath Broadway. Imagine stepping into a carriage that travels down a tunnel on a cushion of air. Follow the tracks back to the machinery that made this underground demonstration possible.'
+      }
+    });
+
+    // Insert terminal history directly so no demo job ever enters a work queue.
+    for (const video of [concorde, ocean]) {
+      const { startedAt, completedAt } = video.timeline;
+      await db.executeQuery(
+        `INSERT INTO generation_jobs (id, source, status, stage, progress, production_id, title, created_at, updated_at, completed_at)
+         VALUES (?, 'demo', 'completed', ?, 100, ?, ?, ?, ?, ?)`,
+        [`job_${video.id}`, video.status, video.id, video.seo.title, startedAt, completedAt, completedAt]
+      );
+    }
+    for (const [video, level, title] of [
+      [concorde, 'success', 'Spanish draft ready'],
+      [bridge, 'warning', 'Evidence review needed'],
+      [subway, 'info', subway.status === 'scheduled' ? 'Added to the calendar' : 'Preview unavailable']
+    ]) {
+      const id = await db.createNotification({
+        level, title, message: video.seo.title, data: { demoSample: true, productionId: video.id }
+      });
+      await db.executeQuery('UPDATE notifications SET created_at = ? WHERE id = ?', [video.timeline.completedAt, id]);
+    }
 
     // Seed Content Opportunity Radar outliers (clearly marked sandbox samples)
     const sampleOpps = [
@@ -365,7 +343,7 @@ class DemoSeedService {
     });
 
     this.logger.success('Interactive demo sandbox seeded cleanly.');
-    return { productions: [prod1Id, prod2Id], assetsDir };
+    return { productions: [concorde.id, ocean.id, bridge.id, subway.id], assetsDir };
   }
 }
 

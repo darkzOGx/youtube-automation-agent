@@ -72,6 +72,7 @@ build/
 !examples/*.png
 !examples/*.jpg
 !assets/screenshots/*.png
+!assets/demo/artwork/*.jpg
 !assets/youtube-automation-agent.jpg
 
 # Backup files

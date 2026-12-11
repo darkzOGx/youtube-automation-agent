@@ -66,7 +66,7 @@ Video providers live in `utils/video-providers.js`. Each one extends `VideoProvi
 
 ## README screenshots
 
-The screenshots in the README are captured by `npm run docs:screenshots`, which starts the dashboard from your checkout and saves PNGs to `assets/screenshots/`. Re-run it after a visible dashboard change. Capture from a database with at least one real production: the project never presents mock or simulated output as real.
+Run `npx playwright install chromium` once, then `npm run docs:screenshots` after a visible dashboard change. This captures the [isolated demo](assets/demo/README.md) in `assets/screenshots/`. Check that all images loaded and that Review studio shows a playable preview. For H.264 playback, use an installed browser with codec support by setting `PLAYWRIGHT_CHANNEL` to `msedge` or `chrome`. Keep demo screenshots labeled and reserve [examples](examples/README.md) for verified productions.
 
 ## Where help is most wanted
 

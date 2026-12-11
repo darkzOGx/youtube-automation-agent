@@ -998,7 +998,7 @@ class Database {
       `SELECT p.id, p.status, p.assets, p.timeline, p.scheduled_publish_time,
               p.priority, p.estimated_duration, p.created_at,
               ps.strategy, ps.script, ps.seo,
-              cr.status AS review_status, cr.quality_checks,
+              cr.status AS review_status, cr.quality_checks, cr.editor_data,
               sch.id AS schedule_id, sch.status AS schedule_status,
               sch.publish_time, sch.youtube_url, sch.error_message
        FROM productions p
@@ -1010,10 +1010,11 @@ class Database {
        ORDER BY p.created_at DESC LIMIT ?`,
       [limit]
     );
-    return rows.map(row => {
+    return rows.map(({ editor_data, ...row }) => {
       const strategy = JSON.parse(row.strategy || '{}');
       const script = JSON.parse(row.script || '{}');
       const seo = JSON.parse(row.seo || '{}');
+      const draftTitle = JSON.parse(editor_data || '{}')?.title;
       const assets = JSON.parse(row.assets || '{}');
       return {
         ...row,
@@ -1023,7 +1024,7 @@ class Database {
         assets,
         timeline: JSON.parse(row.timeline || '{}'),
         qualityChecks: JSON.parse(row.quality_checks || '[]'),
-        title: seo.title || script.title || strategy.topic || row.id,
+        title: draftTitle || seo.title || script.title || strategy.topic || row.id,
         topic: strategy.topic || '',
         hasVideo: Boolean(assets.finalVideo?.path && !assets.finalVideo?.simulated),
         hasThumbnail: Boolean(assets.thumbnail?.path)

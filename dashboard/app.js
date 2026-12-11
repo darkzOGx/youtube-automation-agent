@@ -2,6 +2,7 @@ const ui = {
   state: null,
   workspaceId: sessionStorage.getItem('yaa_workspace_id') || null,
   currentView: 'overview',
+  calendarDay: null,
   refreshing: false,
   toastTimer: null,
   retentionSnapshotId: null,
@@ -64,14 +65,31 @@ async function api(url, options = {}, retry = true) {
 
 function showToast(message, type = 'success') {
   const toast = $('#toast');
+  ($('dialog[open]') || document.body).append(toast);
   toast.textContent = message;
   toast.className = `toast ${type}`;
   clearTimeout(ui.toastTimer);
   ui.toastTimer = setTimeout(() => toast.classList.add('hidden'), 4200);
 }
 
+document.addEventListener('close', event => {
+  const toast = $('#toast');
+  if (event.target.contains(toast)) document.body.append(toast);
+}, true);
+
 function empty(message) {
   return `<div class="empty">${escapeHTML(message)}</div>`;
+}
+
+function channelTimeZone() {
+  const timeZone = ui.state?.profile?.timezone;
+  if (!timeZone) return undefined;
+  try {
+    return new Intl.DateTimeFormat(undefined, { timeZone }).resolvedOptions().timeZone;
+  } catch {
+    // A legacy profile with an unknown time zone must not prevent opening Setup.
+    return undefined;
+  }
 }
 
 function formatDate(value, includeTime = true) {
@@ -80,13 +98,14 @@ function formatDate(value, includeTime = true) {
   if (Number.isNaN(date.getTime())) return 'Not scheduled';
   return new Intl.DateTimeFormat(undefined, {
     month: 'short', day: 'numeric',
-    ...(ui.state?.profile?.timezone ? { timeZone: ui.state.profile.timezone } : {}),
+    timeZone: channelTimeZone(),
     ...(includeTime ? { hour: 'numeric', minute: '2-digit' } : {})
   }).format(date);
 }
 
 function timeAgo(value) {
   if (!value) return '';
+  if (!Number.isFinite(Date.parse(value))) return '';
   const seconds = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 1000));
   if (seconds < 60) return 'just now';
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
@@ -100,7 +119,7 @@ function label(value) {
 
 function statusChip(value) {
   const safe = String(value || 'unknown').toLowerCase();
-  return `<span class="status ${escapeHTML(safe)}">${escapeHTML(label(safe))}</span>`;
+  return `<span class="status ${escapeHTML(safe)}">${escapeHTML(label(safe).replace(/^./, c => c.toUpperCase()))}</span>`;
 }
 
 async function refreshDashboard(silent = false) {
@@ -130,27 +149,53 @@ async function refreshDashboard(silent = false) {
   }
 }
 
+function needsReview(item) {
+  return ['needs_review', 'needs_attention'].includes(item.review_status);
+}
+
 function renderDashboard() {
   const state = ui.state;
-  const reviews = state.pipeline.filter(item => ['needs_review', 'needs_attention'].includes(item.review_status));
+  const reviews = state.pipeline.filter(needsReview);
   const scheduled = state.schedule.filter(item => item.status === 'scheduled');
   const actionableJobs = state.jobs.filter(job => ['queued', 'running', 'failed', 'interrupted'].includes(job.status));
 
-  $('#brand-name').textContent = state.profile?.channel_name || 'Automation Studio';
-  $('#setup-banner').classList.toggle('hidden', !state.system.setupRequired);
-  $('#demo-banner')?.classList.toggle('hidden', !state.system.demoMode);
-  $('#local-banner')?.classList.toggle('hidden', !state.system.localOnlyMode);
-  $('#system-label').textContent = state.system.demoMode
-    ? 'Demo sandbox'
-    : state.system.setupRequired
-      ? 'Setup required'
-      : state.system.localOnlyMode
-        ? 'Local studio ready'
-        : state.system.automationPaused ? 'Automation paused' : `${state.system.agents.length} agents online`;
-  $('#system-dot').classList.toggle('online', state.system.demoMode || (state.system.initialized && !state.system.automationPaused && !state.system.setupRequired));
-  $('#automation-toggle').textContent = state.system.automationPaused ? 'Resume automation' : 'Pause automation';
-  $('#automation-toggle').disabled = state.system.setupRequired || state.system.demoMode;
-  $('#generate-button').disabled = state.system.setupRequired || state.system.demoMode;
+  const { demoMode, localOnlyMode, setupRequired, automationPaused, initialized, agents, version } = state.system;
+  const channel = state.profile?.channel_name || state.portfolio?.channels?.find(ch => ch.id === state.workspaceId)?.name || 'Your channel';
+  const avatar = $('#channel-avatar');
+  const sample = demoMode && state.workspaceId === 'default';
+  avatar.classList.toggle('demo-art', sample);
+  avatar.textContent = sample ? '' : channel.split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase();
+  $('#brand-name').textContent = channel;
+  $('#workspace-id').textContent = state.workspaceId === 'default' ? 'Default workspace' : state.workspaceId;
+  $('.channel-picker').title = `${channel} · ${state.workspaceId}`;
+  const firstVisit = !state.pipeline.length && !state.jobs.length && !state.schedule.length &&
+    !state.stats.published && !state.ideas.length && !state.opportunities?.length;
+  $('#overview-view').classList.toggle('first-visit', firstVisit);
+  $('.welcome').hidden = !firstVisit;
+  $('#welcome-setup').hidden = !setupRequired;
+  $('#welcome-create').hidden = setupRequired;
+  $('.activity-panel').hidden = !state.notifications.length && !state.events.length;
+  $('#setup-banner').classList.toggle('hidden', !setupRequired);
+  $('.console-version').textContent = version ? `v${version}` : '';
+  $('#system-label').textContent = demoMode ? 'Demo mode'
+    : setupRequired ? 'Setup required'
+      : localOnlyMode ? 'Local studio'
+        : automationPaused ? 'Automation paused' : `${agents.length} agents online`;
+  $('#system-note').textContent = demoMode ? 'Sample data · Publishing off'
+    : setupRequired ? 'Generation disabled'
+      : localOnlyMode ? 'YouTube disconnected'
+        : state.settings?.approval_required === 'false' ? 'Manual approval off' : 'Manual approval required';
+  $('#system-dot').classList.toggle('online', demoMode || (initialized && !automationPaused && !setupRequired));
+  $('#automation-toggle').textContent = automationPaused ? 'Resume automation' : 'Pause automation';
+  $('#automation-toggle').disabled = setupRequired || demoMode;
+  $('#generate-button').disabled = setupRequired;
+  $('#generate-button').title = setupRequired ? 'Complete setup to create videos' : demoMode ? 'Preview video creation' : 'Create video';
+  $('#generate-form [type="submit"]').disabled = demoMode || setupRequired;
+  $('#ingest-url-button').disabled = demoMode || setupRequired;
+  $('#generation-note').textContent = demoMode
+    ? 'Demo preview. Import and generation are disabled. Run npm run walkthrough to configure your own channel.'
+    : 'Follow progress in Overview. You can cancel between stages.';
+  renderViewContext();
   $('#review-badge').textContent = reviews.length;
   $('#review-badge').classList.toggle('hidden', reviews.length === 0);
 
@@ -164,13 +209,16 @@ function renderDashboard() {
   $('#stat-review').textContent = reviews.length;
   $('#stat-scheduled').textContent = scheduled.length;
   $('#stat-published').textContent = state.stats.published || 0;
-  $('#stat-score').textContent = state.analytics.averagePerformanceScore ? `${state.analytics.averagePerformanceScore}/100` : '—';
+  $('#stat-opportunities').textContent = pendingOpps.length;
+  const issues = reviews.filter(item => item.review_status === 'needs_attention').length;
+  $('#stat-review-note').textContent = issues ? `${issues} flagged` : 'Recent videos';
+  $('#job-count').textContent = actionableJobs.length ? `${actionableJobs.length} active or stalled` : state.jobs.length ? 'Recent' : '';
 
   renderReviews(reviews);
   renderWorkspaceSwitcher(state.portfolio, state.workspaceId || 'default');
   renderPortfolio(state.portfolio, state.workspaceId || 'default', state.system);
   renderJobs(actionableJobs.length ? actionableJobs : state.jobs.slice(0, 5));
-  renderSchedule(state.schedule.slice(0, 5), '#next-schedule');
+  renderSchedule(scheduled.slice(0, 5), '#next-schedule');
   renderNotifications(state.notifications, state.events);
   renderPipeline(state.pipeline);
   renderRadar(state.opportunities || []);
@@ -183,7 +231,7 @@ function renderDashboard() {
   renderActivation(state.activation);
   renderReadiness(state.readiness);
   renderOperator(state.channelStrategy, state.operatorRuns || [], { ...state.system, readiness: state.readiness });
-  populateSettings(state.profile, state.settings, state.system.videoProviders || [], state.system);
+  populateSettings(state.profile || {}, state.settings, state.system.videoProviders || [], state.system);
 }
 
 function renderReadiness(readiness = {}) {
@@ -216,18 +264,67 @@ function renderReadiness(readiness = {}) {
     </article>`).join('') : empty('Run the verified check to inspect every production dependency.');
 }
 
+function icon(id, modifier = '') {
+  return `<svg class="icon ${modifier}" aria-hidden="true"><use href="#i-${id}"/></svg>`;
+}
+
+function contentAsset(id, path) {
+  return `/api/content/${encodeURIComponent(id)}/${path}?workspace=${encodeURIComponent(ui.workspaceId || 'default')}`;
+}
+
+function thumbnail(item, showStatus = false) {
+  const image = item.hasThumbnail && !item.assets?.thumbnail?.simulated;
+  const seconds = Math.round(Number(item.assets?.finalVideo?.duration));
+  const duration = item.hasVideo && seconds > 0 && Number.isFinite(seconds)
+    ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` : '';
+  return `<span class="media-tile">
+    ${icon('film')}
+    ${image ? `<img src="${contentAsset(item.id, 'asset/thumbnail')}" loading="lazy" alt="">` : ''}
+    ${showStatus ? statusChip(item.review_status) : ''}
+    ${showStatus && duration ? `<span class="duration">${duration}</span>` : ''}
+  </span>`;
+}
+
+// The local thumbnail may have been moved since production.
+document.addEventListener('error', event => {
+  if (event.target.matches?.('.media-tile img')) event.target.remove();
+}, true);
+
+function checkSummary(checks) {
+  if (!checks?.length) return '<span class="checks">No checks yet</span>';
+  const passed = checks.filter(check => check.passed).length;
+  const issue = passed !== checks.length;
+  return `<span class="checks${issue ? ' issue' : ''}">${icon(issue ? 'alert' : 'check')}${passed}/${checks.length} checks</span>`;
+}
+
 function renderReviews(reviews) {
   const container = $('#review-list');
   if (!reviews.length) {
-    container.innerHTML = empty('Nothing is waiting. New content will appear here after quality review.');
+    const setup = ui.state.system.setupRequired;
+    const first = !ui.state.pipeline.length && !ui.state.jobs.length;
+    const hint = setup ? 'Choose your channel’s audience, voice and visual style while you set up a provider.'
+      : first ? 'Save an idea or enter a topic to start production. Your first draft will appear here for review.'
+        : 'No recent videos are awaiting review. Choose the next topic from your ideas or explore the radar.';
+    container.innerHTML = `<div class="queue-clear">
+      <img src="/queue.svg" alt="">
+      <div>
+        <h3>${first ? 'Start your first video' : 'Review queue clear'}</h3>
+        <p>${hint}</p>
+        <button class="button secondary small" data-go="${setup ? 'settings' : first ? 'calendar' : 'radar'}">${setup ? 'Channel setup' : first ? 'Calendar & ideas' : 'Outlier radar'} ${icon('arrow')}</button>
+      </div>
+    </div>`;
     return;
   }
-  container.innerHTML = reviews.slice(0, 5).map(item => `
-    <article class="review-card">
-      ${item.hasThumbnail ? `<img class="review-thumb" src="/api/content/${encodeURIComponent(item.id)}/asset/thumbnail" alt="">` : '<div class="review-thumb"></div>'}
-      <div class="review-meta"><strong>${escapeHTML(item.title)}</strong><div class="meta-line">${statusChip(item.review_status)} · Quality ${qualityScore(item.qualityChecks)}%</div></div>
-      <button class="button secondary small" data-open-content="${escapeHTML(item.id)}">Review</button>
-    </article>`).join('');
+  container.innerHTML = reviews.slice(0, 3).map(item => `
+    <button class="review-card" data-open-content="${escapeHTML(item.id)}" title="${escapeHTML(item.title)}">
+      ${thumbnail(item, true)}
+      <span class="review-meta">
+        <strong>${escapeHTML(item.title)}</strong>
+        <span class="review-bottom">${checkSummary(item.qualityChecks)}
+          <span class="button secondary small">${nextAction(item)} ${icon('arrow')}</span>
+        </span>
+      </span>
+    </button>`).join('');
 }
 
 function renderJobs(jobs) {
@@ -247,13 +344,15 @@ function renderJobs(jobs) {
     const recoverable = ['failed', 'interrupted'].includes(job.status);
     return `
     <article class="job-card">
+      ${job.status === 'completed' ? icon('check', 'done') : recoverable ? icon('alert', 'issue') : icon('activity')}
       <div class="job-meta">
         <strong>${escapeHTML(job.title || job.topic || 'Agent-selected topic')}</strong>
-        <div class="meta-line">${statusChip(job.status)} · ${escapeHTML(label(job.stage))} · ${timeAgo(job.updated_at)}</div>
+        <div class="meta-line">${statusChip(job.status)} · ${escapeHTML(label(job.stage))}</div>
         ${checkpoints.length ? `<div class="checkpoint-line">${completed.size}/${stages.length} stages saved${job.details?.reusedStages?.length ? ` · ${job.details.reusedStages.length} reused` : ''}</div>` : ''}
         ${mediaTasks.length ? `<div class="checkpoint-line">Video: ${mediaCompleted}/${mediaTasks.length} clips ready · ${escapeHTML(mediaProviders)}</div>` : ''}
-        <div class="progress"><i style="width:${Math.max(0, Math.min(100, job.progress || 0))}%"></i></div>
+        ${['queued', 'running'].includes(job.status) ? `<div class="progress"><i style="width:${Math.max(0, Math.min(100, job.progress || 0))}%"></i></div>` : ''}
       </div>
+      <time>${timeAgo(job.updated_at)}</time>
       ${['queued', 'running'].includes(job.status) ? `<button class="text-button" data-cancel-job="${escapeHTML(job.id)}">Cancel</button>` : ''}
       ${recoverable ? `<div class="job-recovery"><select data-resume-stage-for="${escapeHTML(job.id)}" aria-label="Stage to resume from">${stages.map(stage => `<option value="${stage}" ${stage === resumeFrom ? 'selected' : ''}>${escapeHTML(label(stage))}</option>`).join('')}</select><button class="button secondary small" data-resume-job="${escapeHTML(job.id)}">Resume</button></div>` : ''}
     </article>`;
@@ -266,12 +365,17 @@ function renderSchedule(schedule, selector) {
     container.innerHTML = empty('No approved videos are scheduled.');
     return;
   }
-  container.innerHTML = schedule.map(item => `
-    <div class="timeline-item">
-      <div class="date-chip"><small>${escapeHTML(new Date(item.publish_time).toLocaleDateString(undefined, { month: 'short' }))}</small><strong>${escapeHTML(new Date(item.publish_time).getDate())}</strong></div>
-      <div class="timeline-meta"><strong>${escapeHTML(item.title)}</strong><div class="meta-line">${formatDate(item.publish_time)} · ${statusChip(item.status)}</div></div>
-      <button class="text-button" data-open-content="${escapeHTML(item.production_id)}">View</button>
-    </div>`).join('');
+  const timeZone = channelTimeZone();
+  container.innerHTML = schedule.map(item => {
+    const date = new Date(item.publish_time);
+    const video = ui.state.pipeline.find(entry => entry.id === item.production_id);
+    return `<div class="timeline-item">
+      <div class="date-chip"><small>${date.toLocaleDateString(undefined, { month: 'short', timeZone })}</small><strong>${date.toLocaleDateString(undefined, { day: 'numeric', timeZone })}</strong></div>
+      ${video?.hasThumbnail ? thumbnail(video) : ''}
+      <div class="timeline-meta"><strong>${escapeHTML(item.title)}</strong><div class="meta-line">${date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', timeZoneName: 'short', timeZone })} · ${statusChip(item.status)}</div></div>
+      <button class="text-button" aria-label="View ${escapeHTML(item.title)}" data-open-content="${escapeHTML(item.production_id)}">${icon('arrow')}</button>
+    </div>`;
+  }).join('');
 }
 
 function renderNotifications(notifications, events) {
@@ -284,7 +388,7 @@ function renderNotifications(notifications, events) {
     return;
   }
   container.innerHTML = items.slice(0, 7).map(item => `
-    <div class="activity ${escapeHTML(item.level || 'info')}"><i></i><p><strong>${escapeHTML(item.title)}</strong><br><span class="meta-line">${escapeHTML(item.message)}</span></p><small>${timeAgo(item.created_at)}</small></div>`).join('');
+    <div class="activity ${escapeHTML(item.level || 'info')}">${icon(item.level === 'success' ? 'check' : 'alert')}<p><strong>${escapeHTML(item.title)}</strong><span class="meta-line">${escapeHTML(item.message)}</span></p><small>${timeAgo(item.created_at)}</small></div>`).join('');
 }
 
 function currentPipelineFilter() {
@@ -293,23 +397,29 @@ function currentPipelineFilter() {
 
 function renderPipeline(items) {
   const filter = currentPipelineFilter();
-  const filtered = filter === 'all' ? items : items.filter(item =>
-    item.review_status === filter || item.schedule_status === filter || item.status === filter
-  );
+  const query = $('#pipeline-search').value.trim().toLowerCase();
+  const filtered = items.filter(item => {
+    const state = item.schedule_status || item.review_status || item.status;
+    const matches = filter === 'all' || (filter === 'review' ? needsReview(item) : state === filter);
+    return matches && `${item.title} ${item.topic}`.toLowerCase().includes(query);
+  });
   const container = $('#pipeline-list');
+  $('#pipeline-count').textContent = `Showing ${filtered.length} of ${items.length} recent videos`;
   if (!filtered.length) {
-    container.innerHTML = empty('No content matches this view.');
+    container.innerHTML = empty(items.length ? 'No videos match these filters.' : 'Your first production will appear here.');
     return;
   }
   container.innerHTML = filtered.map(item => {
     const state = item.schedule_status || item.review_status || item.status;
-    const next = nextAction(item);
-    return `<article class="pipeline-item" data-open-content="${escapeHTML(item.id)}">
-      <div class="pipeline-title"><strong>${escapeHTML(item.title)}</strong><span>${escapeHTML(item.topic || 'No topic recorded')} · ${formatDate(item.created_at)}</span></div>
-      <div class="pipeline-col"><span>State</span><strong>${statusChip(state)}</strong></div>
-      <div class="pipeline-col"><span>Quality</span><strong>${qualityScore(item.qualityChecks)} / 100</strong></div>
-      <button class="button secondary small">${escapeHTML(next)} →</button>
-    </article>`;
+    return `<button class="pipeline-item" data-open-content="${escapeHTML(item.id)}">
+      <span class="pipeline-title">
+        ${thumbnail(item)}
+        <span><strong>${escapeHTML(item.title)}</strong><small>${item.topic && item.topic !== item.title ? escapeHTML(item.topic) + ' · ' : ''}${formatDate(item.created_at)}</small></span>
+      </span>
+      ${statusChip(state)}
+      ${checkSummary(item.qualityChecks)}
+      <span class="button secondary small">${escapeHTML(nextAction(item))} ${icon('arrow')}</span>
+    </button>`;
   }).join('');
 }
 
@@ -322,12 +432,52 @@ function nextAction(item) {
   if (item.schedule_status === 'published') return 'View';
   if (item.review_status === 'needs_attention') return 'Fix issues';
   if (item.review_status === 'needs_review') return 'Review';
-  if (item.schedule_status === 'scheduled') return 'Scheduled';
+  if (item.schedule_status === 'scheduled') return 'View';
   return 'Inspect';
 }
 
 function renderCalendar(schedule) {
-  renderSchedule(schedule, '#calendar-list');
+  // Use calendar dates in the channel's zone. Advancing real timestamps by
+  // 24 hours would skip or repeat a day at a daylight saving time boundary.
+  const timeZone = channelTimeZone();
+  const dates = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: 'numeric', day: 'numeric' });
+  const dayOf = value => {
+    const [month, day, year] = dates.format(value).split('/').map(Number);
+    return Date.UTC(year, month - 1, day);
+  };
+  const dayMs = 86400000;
+  const today = dayOf(new Date());
+  const entries = new Map();
+  for (const item of schedule) {
+    const date = new Date(item.publish_time);
+    if (!Number.isFinite(date.getTime())) continue;
+    const key = dayOf(date);
+    if (!entries.has(key)) entries.set(key, []);
+    entries.get(key).push(item);
+  }
+  if (!entries.has(ui.calendarDay)) ui.calendarDay = null;
+  const display = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  const dayName = new Intl.DateTimeFormat(undefined, { weekday: 'short', timeZone: 'UTC' });
+  $('#calendar-period').textContent = `${display.format(today)} – ${display.format(today + 30 * dayMs)}`;
+  $('#calendar-zone').textContent = dates.resolvedOptions().timeZone;
+  const start = today - new Date(today).getUTCDay() * dayMs;
+  const headers = Array.from({ length: 7 }, (_, i) => `<span>${dayName.format(start + i * dayMs)}</span>`);
+  const days = Array.from({ length: 31 }, (_, i) => {
+    const value = today + i * dayMs;
+    const count = entries.get(value)?.length || 0;
+    const day = new Date(value).getUTCDate();
+    const caption = `${display.format(value)} · ${count} ${count === 1 ? 'release' : 'releases'}`;
+    return `<button data-day="${value}" aria-pressed="${ui.calendarDay === value}" ${i === 0 ? 'aria-current="date"' : ''}
+      ${i === 0 ? `style="grid-column-start:${new Date(value).getUTCDay() + 1}"` : ''} ${count ? '' : 'disabled'}
+      title="${caption}" aria-label="${caption}">${day === 1 ? display.format(value) : day}${count ? '<i></i>' : ''}</button>`;
+  });
+  const grid = $('#calendar-days');
+  const active = grid.contains(document.activeElement) && document.activeElement.dataset.day;
+  grid.innerHTML = [...headers, ...days].join('');
+  if (active) grid.querySelector(`[data-day="${active}"]`)?.focus({ preventScroll: true });
+  $('#calendar-title').textContent = ui.calendarDay ? `Releases on ${display.format(ui.calendarDay)}` : 'Upcoming releases';
+  $('#calendar-all').hidden = ui.calendarDay === null;
+  renderSchedule(entries.get(ui.calendarDay) || schedule, '#calendar-list');
 }
 
 function renderIdeas(ideas) {
@@ -339,13 +489,13 @@ function renderIdeas(ideas) {
   container.innerHTML = ideas.map(idea => `
     <article class="idea-card">
       <div class="idea-meta"><strong>${escapeHTML(idea.topic)}</strong><div class="meta-line">${escapeHTML(idea.angle || idea.rationale || 'No angle added')} · ${statusChip(idea.status)}</div></div>
-      ${idea.status === 'backlog' ? `<button class="button secondary small" data-generate-idea="${escapeHTML(idea.id)}">Generate</button>` : ''}
+      ${idea.status === 'backlog' ? `<button class="button secondary small" data-generate-idea="${escapeHTML(idea.id)}" ${ui.state.system.demoMode || ui.state.system.setupRequired ? 'disabled' : ''}>Generate</button>` : ''}
     </article>`).join('');
 }
 
 function renderAnalytics(analytics, learning = {}) {
   $('#analytics-total').textContent = analytics.totalVideos || 0;
-  $('#analytics-score').textContent = analytics.averagePerformanceScore ? `${analytics.averagePerformanceScore}/100` : '—';
+  $('#analytics-score').textContent = analytics.totalVideos && analytics.averagePerformanceScore != null ? `${analytics.averagePerformanceScore}/100` : '—';
   const insights = Array.isArray(analytics.insights) ? analytics.insights : [];
   const approved = (learning.recommendations || []).find(item => item.status === 'approved');
   const pending = (learning.recommendations || []).find(item => item.status === 'pending');
@@ -784,16 +934,16 @@ function renderOperator(strategy, runs, system) {
     constraints: strategy.constraints
   } : {};
   for (const [name, value] of Object.entries(mapping)) {
-    if (form.elements[name] && document.activeElement !== form.elements[name]) form.elements[name].value = value ?? '';
+    if (!form.dataset.dirty && form.elements[name] && document.activeElement !== form.elements[name]) form.elements[name].value = value ?? '';
   }
 
   const strategyStatus = strategy?.status || 'not_configured';
   $('#operator-strategy-status').className = `status ${escapeHTML(strategyStatus)}`;
-  $('#operator-strategy-status').textContent = label(strategyStatus);
+  $('#operator-strategy-status').textContent = label(strategyStatus).replace(/^./, c => c.toUpperCase());
   const run = runs[0];
   const active = run && ['queued', 'running', 'cancelling'].includes(run.status);
   const recoverable = run && ['failed', 'interrupted', 'completed_with_issues'].includes(run.status);
-  $('#activate-operator-button').disabled = Boolean(system.setupRequired || active || system.readiness?.status === 'failed');
+  $('#activate-operator-button').disabled = Boolean(system.demoMode || system.setupRequired || active || system.readiness?.status === 'failed');
   $('#activate-operator-button').title = system.readiness?.status === 'failed' ? 'Resolve the production readiness failures first' : '';
   $('#activate-operator-button').textContent = strategy?.status === 'active' ? 'Run strategy now' : 'Activate & run now';
   $('#pause-operator-button').classList.toggle('hidden', strategy?.status !== 'active');
@@ -804,8 +954,8 @@ function renderOperator(strategy, runs, system) {
   if (recoverable) $('#resume-operator-run').dataset.runId = run.id;
 
   if (!run) {
-    $('#operator-run-title').textContent = 'Waiting for a strategy';
-    $('#operator-run-summary').innerHTML = empty('Save a channel mandate, then activate it to research and produce the first plan.');
+    $('#operator-run-title').textContent = strategy ? 'No runs yet' : 'Waiting for a strategy';
+    $('#operator-run-summary').innerHTML = empty(strategy ? 'Run your strategy to start planning videos.' : 'Save a strategy to start planning videos.');
     $('#operator-plan').innerHTML = empty('No editorial plan yet.');
     return;
   }
@@ -833,6 +983,7 @@ function renderOperator(strategy, runs, system) {
 
 function populateSettings(profile = {}, settings = {}, providers = [], system = {}) {
   const form = $('#profile-form');
+  if (form.dataset.dirty) return;
   const mapping = {
     channelName: profile.channel_name,
     goal: profile.goal,
@@ -897,27 +1048,65 @@ function populateSettings(profile = {}, settings = {}, providers = [], system = 
   }
 }
 
+const viewDescriptions = {
+  overview: 'Review videos, check jobs and see upcoming releases.',
+  portfolio: 'Manage separate channel workspaces and automation settings.',
+  operator: 'Define your channel strategy and manage production runs.',
+  pipeline: 'Browse the latest 50 productions in this channel.',
+  radar: 'Discover topics from your audience and other channels.',
+  calendar: 'Manage the next 30 days of releases and your idea backlog.',
+  analytics: 'Track results, viewer retention and experiments.',
+  engagement: 'Review comments, replies and audience requests.',
+  readiness: 'Check providers and publishing requirements before a run.',
+  settings: 'Set your brand voice, approval rules and production defaults.'
+};
+
+function renderViewContext() {
+  const context = $('#view-context');
+  const timeZone = channelTimeZone();
+  context.textContent = ui.currentView === 'overview'
+    ? new Date().toLocaleDateString(undefined, { dateStyle: 'full', timeZone })
+    : viewDescriptions[ui.currentView];
+  const mode = ui.state?.system?.demoMode ? 'Demo · Publishing off'
+    : ui.state?.system?.localOnlyMode ? 'Local studio' : '';
+  if (mode) {
+    const badge = document.createElement('span');
+    badge.className = 'mode-label';
+    badge.textContent = mode;
+    context.append(badge);
+  }
+}
+
+function toggleMenu(open) {
+  document.body.classList.toggle('menu-open', open);
+  $('#open-menu').setAttribute('aria-expanded', String(open));
+  $('#menu-shade').hidden = !open;
+  $('main').inert = open;
+  $(open ? '#close-menu' : '#open-menu').focus({ preventScroll: true });
+}
+
 function switchView(view) {
+  if (!Object.hasOwn(viewDescriptions, view)) view = 'overview';
+  const changed = ui.currentView !== view;
   ui.currentView = view;
-  $$('.nav-item').forEach(item => item.classList.toggle('active', item.dataset.view === view));
+  if (document.body.classList.contains('menu-open')) toggleMenu(false);
+  for (const item of $$('.nav-item')) {
+    const active = item.dataset.view === view;
+    item.classList.toggle('active', active);
+    if (active) {
+      item.setAttribute('aria-current', 'page');
+      const title = item.querySelector('span').textContent;
+      $('#view-title').textContent = title;
+      document.title = `${title} · YouTube Automation Agent`;
+    } else item.removeAttribute('aria-current');
+  }
   $$('.view').forEach(item => item.classList.toggle('active', item.id === `${view}-view`));
-  const titles = {
-    overview: ['OPERATOR OVERVIEW', 'Know what happens next.'],
-    portfolio: ['MULTI-CHANNEL COMMAND CENTER', 'Run every channel with strict isolation.'],
-    operator: ['AUTONOMOUS OPERATOR', 'Give YouTube Automation Agent the strategy.'],
-    pipeline: ['CONTENT OPERATIONS', 'From idea to published.'],
-    radar: ['OUTLIER RADAR', 'Find proven demand before producing.'],
-    calendar: ['EDITORIAL PLANNING', 'Plan before you generate.'],
-    analytics: ['PERFORMANCE', 'Turn results into the next move.'],
-    engagement: ['AUDIENCE ENGAGEMENT', 'Talk with the people watching.'],
-    readiness: ['PRODUCTION READINESS', 'Verify before autonomy runs.'],
-    settings: ['CHANNEL GUARDRAILS', 'Make every agent sound like you.']
-  };
-  $('#view-eyebrow').textContent = titles[view][0];
-  $('#view-title').textContent = titles[view][1];
-  location.hash = view;
-  // Loaded on demand rather than in the 8-second dashboard poll to spare API quota.
-  if (view === 'analytics') loadChannelSnapshot();
+  renderViewContext();
+  if (location.hash !== `#${view}` && (location.hash || view !== 'overview')) location.hash = view;
+  window.scrollTo(0, 0);
+  if (changed) $('#view-title').focus({ preventScroll: true });
+  // Channel snapshots use YouTube quota. Fetch only when opening Analytics.
+  if (view === 'analytics' && changed) loadChannelSnapshot();
 }
 
 function renderWorkspaceSwitcher(portfolio = {}, currentId = 'default') {
@@ -999,18 +1188,22 @@ function renderPortfolio(portfolio = {}, currentId = 'default', system = {}) {
 }
 
 async function switchWorkspace(nextId) {
-  if (!nextId) return;
-  ui.workspaceId = nextId;
-  sessionStorage.setItem('yaa_workspace_id', nextId);
+  if (!nextId || nextId === ui.workspaceId) return;
+  if ($('form[data-dirty]') && !confirm('Switch channels and discard unsaved changes?')) {
+    $('#workspace-switcher').value = ui.workspaceId;
+    return;
+  }
+  $('#workspace-switcher').disabled = true;
   try {
     await api(`/api/workspaces/${encodeURIComponent(nextId)}/select`, { method: 'POST' });
-  } catch (_error) {
-    // Tab-local header still scopes requests even if server default selection requires API key
+    // Start with a clean DOM and event stream. Pending drafts belong to the old channel.
+    sessionStorage.setItem('yaa_workspace_id', nextId);
+    location.reload();
+  } catch (error) {
+    $('#workspace-switcher').disabled = false;
+    $('#workspace-switcher').value = ui.workspaceId;
+    showToast(error.message, 'error');
   }
-  connectLiveEvents(nextId);
-  await refreshDashboard();
-  const chName = ui.state?.profile?.channel_name || nextId;
-  showToast(`Switched workspace to ${chName}.`);
 }
 
 function selectOptions(options, selected) {
@@ -1206,60 +1399,173 @@ function renderShortsStudio(item) {
   </section>`;
 }
 
+function renderReviewChecks(checks = []) {
+  if (!checks.length) return '<p class="empty-inline">No quality checks recorded.</p>';
+  const passed = checks.filter(check => check.passed);
+  const failed = checks.filter(check => !check.passed);
+  const row = check => `
+    <div class="review-check ${check.passed ? 'pass' : check.blocking === false ? 'warn' : 'fail'}">
+      <span aria-hidden="true">${check.passed ? '✓' : '!'}</span>
+      <div>${check.passed ? '<span class="sr-only">Passed. </span>' : `<strong>${check.blocking === false ? 'Advisory' : 'Failed'} · </strong>`}${escapeHTML(check.message || check.name || check.id)}</div>
+    </div>`;
+  const successes = passed.map(row).join('');
+  return `<section class="review-checks">
+    <h3>Quality checks <span>${qualityScore(checks)}%</span></h3>
+    ${failed.map(row).join('')}
+    ${passed.length > 4 ? `<details><summary>${passed.length} checks passed</summary>${successes}</details>` : successes}
+  </section>`;
+}
+
+function activateReviewTabs(form, initialTab) {
+  // Keep each editor mounted. The draft and approval handlers read fields across tabs.
+  const tabs = Array.from(form.querySelectorAll('[role="tab"]'));
+  function selectTab(selected) {
+    tabs.forEach(tab => {
+      const active = tab === selected;
+      tab.tabIndex = active ? 0 : -1;
+      tab.setAttribute('aria-selected', String(active));
+      const panel = document.getElementById(tab.getAttribute('aria-controls'));
+      if (!active && !panel.hidden) panel.querySelectorAll('video').forEach(video => video.pause());
+      panel.hidden = !active;
+    });
+  }
+  tabs.forEach((tab, i) => {
+    tab.addEventListener('click', () => selectTab(tab));
+    tab.addEventListener('keydown', event => {
+      const index = {
+        ArrowRight: (i + 1) % tabs.length, ArrowLeft: (i + tabs.length - 1) % tabs.length,
+        Home: 0, End: tabs.length - 1
+      }[event.key];
+      if (index === undefined) return;
+      event.preventDefault();
+      selectTab(tabs[index]);
+      tabs[index].focus();
+    });
+  });
+  selectTab(tabs.find(tab => tab.id === initialTab) || tabs[0]);
+}
+
 async function openContent(productionId) {
   $('#loading').classList.add('active');
   try {
+    const dialog = $('#content-dialog');
+    const previous = dialog.open && $('#content-review-form');
+    const workspace = ui.workspaceId;
     const item = await api(`/api/content/${encodeURIComponent(productionId)}`);
+    if (workspace !== ui.workspaceId || (previous && (!dialog.open || !previous.isConnected))) return;
     const data = item.editorData || {};
     const title = data.title || item.seo?.title || item.script?.title || item.strategy?.topic || 'Untitled content';
     const description = data.description || item.seo?.description || '';
     const tags = data.tags || item.seo?.tags || [];
     const publishTime = item.schedule?.publish_time || data.publishTime || item.scheduled_publish_time;
-    const canReview = !['published'].includes(item.schedule?.status);
+    const canReview = item.schedule?.status !== 'published';
+    const evidenceLocked = item.review_status === 'approved' || Boolean(item.schedule);
+    const demo = ui.state?.system?.demoMode;
+    // Without the scene worker, a still can share the thumbnail's existing asset URL.
+    for (const scene of item.scenes || []) {
+      if (!scene.assetUrl && scene.assetType === 'image' && scene.assetPath && scene.assetPath === item.assets?.thumbnail?.path) {
+        scene.assetUrl = item.assetUrls.thumbnail;
+      }
+    }
     const experiment = data.packagingExperiment;
     const selectedTitleVariant = Number(data.selectedTitleVariant || 0);
     const selectedThumbnailVariant = Number(data.selectedThumbnailVariant || 0);
-    $('#content-detail').innerHTML = `
-      <div class="dialog-heading"><div><p class="eyebrow">CONTENT REVIEW</p><h2>${escapeHTML(title)}</h2><div class="meta-line">${statusChip(item.schedule?.status || item.review_status || item.status)} · Quality ${qualityScore(item.qualityChecks)}%</div></div><button type="button" class="close-button" data-close>×</button></div>
-      <form id="content-review-form" class="editor content-review-editor">
+    const details = `
         <div class="content-layout">
-          <div>
-            <div class="preview">${item.assetUrls.video ? `<video controls preload="metadata" poster="${item.assetUrls.thumbnail || ''}"><source src="${item.assetUrls.video}" type="video/mp4"></video>` : item.assetUrls.thumbnail ? `<img src="${item.assetUrls.thumbnail}" alt="Generated thumbnail">` : '<div class="preview-placeholder">No playable preview was produced.</div>'}</div>
-            <div class="quality-grid">${(item.qualityChecks || []).map(check => `<div class="quality-check ${check.passed ? 'pass' : 'fail'}">${check.passed ? '✓' : '×'} ${escapeHTML(check.message)}</div>`).join('') || '<div class="quality-check">No quality results recorded.</div>'}</div>
-            ${item.review_notes ? `<p class="callout">${escapeHTML(item.review_notes)}</p>` : ''}
+          <div class="review-preview">
+            <div class="preview">${item.assetUrls.video ? `
+              <video controls preload="metadata" aria-label="Video preview" poster="${escapeHTML(item.assetUrls.thumbnail || '')}" src="${escapeHTML(item.assetUrls.video)}"></video>
+              <div class="review-fallback" hidden>Preview unavailable <a download href="${escapeHTML(item.assetUrls.video)}">Download MP4</a></div>
+            ` : item.assetUrls.thumbnail ? `<img src="${escapeHTML(item.assetUrls.thumbnail)}" alt="Generated thumbnail">` : '<div class="preview-placeholder">No playable preview was produced.</div>'}</div>
+            ${renderReviewChecks(item.qualityChecks || [])}
+            ${item.review_notes ? `<p class="review-notes">${escapeHTML(item.review_notes)}</p>` : ''}
           </div>
           <div class="editor">
             <label><span>Title</span><input name="title" maxlength="100" value="${escapeHTML(title)}" required></label>
-            <label><span>Description</span><textarea name="description" rows="7">${escapeHTML(description)}</textarea></label>
+            <label><span>Description</span><textarea name="description" rows="4">${escapeHTML(description)}</textarea></label>
             <label><span>Tags</span><input name="tags" value="${escapeHTML(tags.join(', '))}"></label>
             ${experiment ? `<section class="experiment-panel">
               <div><p class="eyebrow">APPROVED LEARNING EXPERIMENT</p><strong>${escapeHTML(experiment.hypothesis)}</strong><p>Choose the packaging to ship. Nothing changes on YouTube until this content is approved and published.</p></div>
               <label><span>Title variant</span><select name="selectedTitleVariant">${experiment.titleVariants.map((variant, index) => `<option value="${index}" data-title="${escapeHTML(variant.title)}" ${index === selectedTitleVariant ? 'selected' : ''}>${escapeHTML(variant.label)} — ${escapeHTML(variant.title)}</option>`).join('')}</select></label>
               <div class="experiment-thumbnails">${experiment.thumbnailVariants.map((variant, index) => `<label class="experiment-thumb ${index === selectedThumbnailVariant ? 'selected' : ''}"><input type="radio" name="selectedThumbnailVariant" value="${index}" ${index === selectedThumbnailVariant ? 'checked' : ''}><img src="${escapeHTML(item.assetUrls.experimentThumbnails?.[index] || '')}" alt="${escapeHTML(variant.label)} thumbnail variant"><span>${escapeHTML(variant.label)}</span></label>`).join('')}</div>
             </section>` : ''}
+            <div class="form-grid two">
+              <label><span>Publish time · local</span><input name="publishTime" type="datetime-local" value="${toLocalInput(publishTime)}"></label>
+              <label><span>Privacy</span><select name="privacyStatus">${selectOptions([['private', 'Private'], ['unlisted', 'Unlisted'], ['public', 'Public']], data.privacyStatus || 'private')}</select></label>
+            </div>
+            <div class="review-confirmations">
+              <label><input name="factChecked" type="checkbox" ${data.factChecked ? 'checked' : ''}> Facts and claims reviewed</label>
+              <label><input name="rightsConfirmed" type="checkbox" ${data.rightsConfirmed ? 'checked' : ''}> Media rights confirmed</label>
+            </div>
+            ${item.schedule && !['published', 'uploading', 'uploaded', 'reconciliation_required'].includes(item.schedule.status) ? `<div class="form-actions">
+              <button type="button" class="button secondary" data-reschedule-content="${escapeHTML(item.id)}" ${demo ? 'disabled' : ''}>Reschedule</button>
+              <button type="button" class="button secondary" data-publish-now-content="${escapeHTML(item.id)}" ${demo ? 'disabled' : ''}>Publish now</button>
+              <button type="button" class="button danger" data-delete-schedule="${escapeHTML(item.id)}" ${demo ? 'disabled' : ''}>Delete schedule</button>
+            </div>` : ''}
           </div>
         </div>
-        ${renderSceneEditor(item, canReview)}
-        ${renderShortsStudio(item)}
-        ${renderFeedSimulatorPanel(item)}
-        ${renderRunReceiptPanel(item)}
-        ${renderExportPackPanel(item)}
-        ${renderLocalizationPanel(item)}
-        ${renderDiscoverabilityPanel(item)}
-        ${renderProvenanceEditor(item.provenance, canReview)}
-          <div class="form-grid two">
-            <label><span>Publish time</span><input name="publishTime" type="datetime-local" value="${toLocalInput(publishTime)}"></label>
-            <label><span>Privacy</span><select name="privacyStatus"><option value="private" ${data.privacyStatus === 'private' ? 'selected' : ''}>Private</option><option value="unlisted" ${data.privacyStatus === 'unlisted' ? 'selected' : ''}>Unlisted</option><option value="public" ${data.privacyStatus === 'public' ? 'selected' : ''}>Public</option></select></label>
-          </div>
-          <div class="settings-row">
-            <label class="toggle"><input name="factChecked" type="checkbox" ${data.factChecked ? 'checked' : ''}><span></span> Facts and claims reviewed</label>
-            <label class="toggle"><input name="rightsConfirmed" type="checkbox" ${data.rightsConfirmed ? 'checked' : ''}><span></span> Media rights confirmed</label>
-          </div>
-          ${item.schedule && !['published', 'uploading', 'uploaded', 'reconciliation_required'].includes(item.schedule.status) ? `<div class="form-actions"><button type="button" class="button secondary" data-reschedule-content="${escapeHTML(item.id)}">Reschedule</button><button type="button" class="button primary" data-publish-now-content="${escapeHTML(item.id)}">Publish now</button><button type="button" class="button danger" data-delete-schedule="${escapeHTML(item.id)}">Delete schedule</button></div>` : ''}
-          ${canReview ? `<div class="form-actions"><button type="button" class="button primary" data-approve-content="${escapeHTML(item.id)}">Approve & schedule</button><button type="button" class="button secondary" data-save-content="${escapeHTML(item.id)}">Save draft</button><button type="button" class="button danger" data-reject-content="${escapeHTML(item.id)}">Reject</button><button type="button" class="button ghost" data-retry-content="${escapeHTML(item.id)}">Regenerate</button></div>` : `<a class="button secondary" href="${escapeHTML(item.schedule?.youtube_url || '#')}" target="_blank" rel="noopener">Open on YouTube</a>`}
+        <footer class="review-actions">
+          ${canReview ? `
+            <button type="button" class="button danger" data-reject-content="${escapeHTML(item.id)}">Reject</button>
+            <button type="button" class="button ghost" data-retry-content="${escapeHTML(item.id)}" ${demo ? 'disabled' : ''}>Regenerate</button>
+            <button type="button" class="button secondary" data-save-content="${escapeHTML(item.id)}">Save draft</button>
+            ${item.schedule ? '' : `<button type="button" class="button primary" data-approve-content="${escapeHTML(item.id)}" ${demo ? 'disabled' : ''}>Approve &amp; schedule</button>`}
+          ` : `<a class="button secondary" href="${escapeHTML(item.schedule?.youtube_url || '#')}" target="_blank" rel="noopener">Open on YouTube</a>`}
+        </footer>`;
+
+    const sections = [
+      ['details', 'Details', details],
+      ['scenes', 'Scenes', renderSceneEditor(item, canReview)],
+      ['evidence', 'Evidence', renderProvenanceEditor(item.provenance, !evidenceLocked)],
+      ['shorts', 'Shorts', renderShortsStudio(item)],
+      ['packaging', 'Packaging', renderFeedSimulatorPanel(item) + renderDiscoverabilityPanel(item)],
+      ['distribution', 'Distribution', renderLocalizationPanel(item) + renderExportPackPanel(item) + renderRunReceiptPanel(item)]
+    ].filter(([, , content]) => content);
+    const sameItem = previous && previous.dataset.productionId === item.id && previous.dataset.workspace === (item.workspaceId || '');
+    const lastTab = sameItem && previous.querySelector('[aria-selected="true"][role="tab"]')?.id;
+    const scrollTop = sameItem && previous.querySelector('.review-pane:not([hidden])')?.scrollTop;
+    $('#content-detail').innerHTML = `
+      <div class="dialog-heading">
+        <div>
+          <div class="review-caption">Review studio ${statusChip(item.schedule?.status || item.review_status || item.status)} ${demo ? '<span>Demo · Publishing disabled</span>' : ''}</div>
+          <h2 id="review-title">${escapeHTML(title)}</h2>
+        </div>
+        <button type="button" class="close-button" aria-label="Close review" data-close>×</button>
+      </div>
+      <form id="content-review-form" data-production-id="${escapeHTML(item.id)}" data-workspace="${escapeHTML(item.workspaceId)}" data-evidence-locked="${evidenceLocked}">
+        <div class="review-tabs" role="tablist" aria-label="Review tools">
+          ${sections.map(([key, name]) => `<button type="button" role="tab" id="review-tab-${key}" aria-controls="review-${key}">${name}</button>`).join('')}
+        </div>
+        ${sections.map(([key, , content]) => `<div id="review-${key}" class="review-pane" role="tabpanel" aria-labelledby="review-tab-${key}" hidden>${content}</div>`).join('')}
       </form>`;
-    $('#content-review-form').dataset.productionId = item.id;
-    $('#content-dialog').showModal();
+    const form = $('#content-review-form');
+    activateReviewTabs(form, lastTab);
+    const video = form.querySelector('.preview video');
+    video?.addEventListener('error', () => {
+      video.controls = false;
+      form.querySelector('.review-fallback').hidden = false;
+    });
+    if (sameItem) {
+      // Preserve unsaved copy when another tool refreshes this review. Rights,
+      // approvals and other gates always come from the new server response.
+      if (canReview && lastTab !== 'review-tab-details') {
+        for (const name of ['title', 'description', 'tags']) {
+          const old = previous.elements[name];
+          const field = form.elements[name];
+          if (old.value !== old.defaultValue && old.defaultValue === field.defaultValue) field.value = old.value;
+        }
+      }
+      form.querySelector('[role="tab"][aria-selected="true"]').focus({ preventScroll: true });
+      form.querySelector('.review-pane:not([hidden])').scrollTop = scrollTop;
+    } else {
+      ui.lastFeedPreview = null;
+      ui.lastReceipt = null;
+      ui.lastExportPack = null;
+    }
+    if (!canReview) form.querySelectorAll('#review-details input, #review-details select, #review-details textarea').forEach(input => { input.disabled = true; });
+    dialog.setAttribute('aria-labelledby', 'review-title');
+    dialog.onclose = () => dialog.querySelectorAll('video').forEach(video => video.pause());
+    if (!dialog.open) dialog.showModal();
   } catch (error) {
     showToast(error.message, 'error');
   } finally {
@@ -1317,9 +1623,11 @@ function shortFormData(card) {
 
 async function refreshContentDialog(productionId, message) {
   if (message) showToast(message);
-  if ($('#content-dialog').open) $('#content-dialog').close();
+  const form = $('#content-review-form');
   await refreshDashboard(true);
-  await openContent(productionId);
+  if (form?.isConnected && form.dataset.productionId === productionId && $('#content-dialog').open) {
+    await openContent(productionId);
+  }
 }
 
 async function uploadSceneAsset(productionId, sceneId, file) {
@@ -1391,11 +1699,7 @@ async function persistProvenance(productionId, successMessage = null) {
       method: 'PUT',
       body: JSON.stringify(provenanceFormData())
     });
-    if (successMessage) {
-      showToast(successMessage);
-      $('#content-dialog').close();
-      await openContent(productionId);
-    }
+    if (successMessage) await refreshContentDialog(productionId, successMessage);
     return result;
   } catch (error) {
     showToast(error.message, 'error');
@@ -1425,7 +1729,23 @@ document.addEventListener('click', async event => {
   const nav = event.target.closest('[data-view]');
   if (nav) return switchView(nav.dataset.view);
   const go = event.target.closest('[data-go]');
-  if (go) return switchView(go.dataset.go);
+  if (go) {
+    event.preventDefault();
+    const { go: view, filter } = go.dataset;
+    if (view === 'calendar' && ui.calendarDay !== null) {
+      ui.calendarDay = null;
+      renderCalendar(ui.state.schedule);
+    }
+    if (filter && view === 'pipeline') {
+      $('#pipeline-filter').value = filter;
+      $('#pipeline-search').value = '';
+      renderPipeline(ui.state?.pipeline || []);
+    } else if (filter && view === 'radar') {
+      $('#radar-filter').value = filter;
+      renderRadar(ui.state?.opportunities || []);
+    }
+    return switchView(view);
+  }
   if (event.target.closest('[data-close]')) return event.target.closest('dialog').close();
 
   const open = event.target.closest('[data-open-content]');
@@ -1762,15 +2082,15 @@ document.addEventListener('click', async event => {
   const save = event.target.closest('[data-save-content]');
   if (save) {
     try {
-      await persistProvenance(save.dataset.saveContent);
-      await mutate(`/api/content/${encodeURIComponent(save.dataset.saveContent)}`, 'PATCH', contentFormData(), 'Draft and evidence review saved.');
+      if ($('#content-review-form').dataset.evidenceLocked !== 'true') await persistProvenance(save.dataset.saveContent);
+      await mutate(`/api/content/${encodeURIComponent(save.dataset.saveContent)}`, 'PATCH', contentFormData(), 'Draft saved.');
     } catch (_error) { /* toast already shown */ }
   }
 
   const approve = event.target.closest('[data-approve-content]');
   if (approve) {
     try {
-      await persistProvenance(approve.dataset.approveContent);
+      if ($('#content-review-form').dataset.evidenceLocked !== 'true') await persistProvenance(approve.dataset.approveContent);
       await mutate(`/api/content/${encodeURIComponent(approve.dataset.approveContent)}/approve`, 'POST', contentFormData(), 'Content approved and scheduled.');
       $('#content-dialog').close();
     } catch (_error) { /* toast already shown */ }
@@ -1851,18 +2171,40 @@ document.addEventListener('change', event => {
 $('#generate-button').addEventListener('click', () => {
   const form = $('#generate-form');
   const settings = ui.state?.settings || {};
-  if (form?.elements?.captionStyle && settings.default_caption_style) {
+  if (!form.dataset.dirty && settings.default_caption_style) {
     form.elements.captionStyle.value = settings.default_caption_style;
   }
-  if (form?.elements?.motionEffect && settings.video_motion_effect) {
+  if (!form.dataset.dirty && settings.video_motion_effect) {
     form.elements.motionEffect.value = settings.video_motion_effect;
   }
   $('#generate-dialog').showModal();
 });
 $('#add-idea-button').addEventListener('click', () => $('#idea-dialog').showModal());
+$('#calendar-days').addEventListener('click', event => {
+  const day = event.target.closest('[data-day]')?.dataset.day;
+  if (!day) return;
+  ui.calendarDay = ui.calendarDay === Number(day) ? null : Number(day);
+  renderCalendar(ui.state.schedule);
+});
+$('#calendar-all').addEventListener('click', () => {
+  ui.calendarDay = null;
+  renderCalendar(ui.state.schedule);
+});
 $('#refresh-button').addEventListener('click', () => refreshDashboard());
 $('#channel-snapshot-refresh').addEventListener('click', () => loadChannelSnapshot(true));
 $('#pipeline-filter').addEventListener('change', () => renderPipeline(ui.state?.pipeline || []));
+$('#pipeline-search').addEventListener('input', () => renderPipeline(ui.state?.pipeline || []));
+$('#start-video').addEventListener('click', () => $('#generate-button').click());
+$$('[data-copy-setup]').forEach(button => button.addEventListener('click', () => copyText('npm run walkthrough', 'Setup command copied.')));
+$('#open-menu').addEventListener('click', () => toggleMenu(true));
+$('#close-menu').addEventListener('click', () => toggleMenu(false));
+$('#menu-shade').addEventListener('click', () => toggleMenu(false));
+window.matchMedia('(max-width: 1100px)').addEventListener('change', () => {
+  if (document.body.classList.contains('menu-open')) toggleMenu(false);
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && document.body.classList.contains('menu-open') && !$('dialog[open]')) toggleMenu(false);
+});
 
 $('#experiment-create-form').addEventListener('submit', async event => {
   event.preventDefault();
@@ -1911,14 +2253,22 @@ function strategyFormData(status = ui.state?.channelStrategy?.status || 'draft')
   };
 }
 
+// Server refreshes can arrive between keystrokes, including while another field has focus.
+for (const form of $$('#profile-form, #strategy-form, #generate-form, #idea-form')) {
+  form.addEventListener('input', () => { form.dataset.dirty = 'true'; });
+  form.addEventListener('reset', () => { delete form.dataset.dirty; });
+}
+
 $('#strategy-form').addEventListener('submit', async event => {
   event.preventDefault();
-  await mutate('/api/operator/strategy', 'PUT', strategyFormData(), 'Channel strategy saved.').catch(() => {});
+  await mutate('/api/operator/strategy', 'PUT', strategyFormData(), 'Channel strategy saved.')
+    .then(() => { delete $('#strategy-form').dataset.dirty; }).catch(() => {});
 });
 
 $('#activate-operator-button').addEventListener('click', async () => {
   if (!$('#strategy-form').reportValidity()) return;
-  await mutate('/api/operator/start', 'POST', strategyFormData('active'), 'Autonomous operator started.').catch(() => {});
+  await mutate('/api/operator/start', 'POST', strategyFormData('active'), 'Autonomous operator started.')
+    .then(() => { delete $('#strategy-form').dataset.dirty; }).catch(() => {});
 });
 
 $('#pause-operator-button').addEventListener('click', async () => {
@@ -1941,6 +2291,11 @@ $('#resume-operator-run').addEventListener('click', async event => {
 
 $('#generate-form').addEventListener('submit', async event => {
   event.preventDefault();
+  if (!ui.state || ui.state.system.setupRequired || ui.state.system.demoMode) return;
+  if ($('#ingest-url-input').value.trim() && !ui.ingestedContext) {
+    showToast('Import your source first or clear the URL to continue without it.', 'warning');
+    return;
+  }
   const values = Object.fromEntries(new FormData(event.currentTarget));
   const payload = {
     topic: values.topic.trim() || null,
@@ -1954,7 +2309,9 @@ $('#generate-form').addEventListener('submit', async event => {
   try {
     await mutate('/generate', 'POST', payload, 'Generation job started.');
     $('#generate-dialog').close();
-    event.currentTarget.reset();
+    $('#generate-form').reset();
+    $('#generate-form [name="recipeId"]').value = '';
+    renderRecipePicker(ui.state.recipes || []);
     ui.ingestedContext = null;
     $('#ingest-preview')?.classList.add('hidden');
   } catch (_error) { /* toast already shown */ }
@@ -1992,7 +2349,7 @@ function renderRadar(opportunities = []) {
   const filter = $('#radar-filter')?.value || 'all';
   const filtered = filter === 'all' ? opportunities : opportunities.filter(item => item.status === filter);
   if (!filtered.length) {
-    list.innerHTML = empty('No opportunities recorded yet. Run an outlier scan against configured competitor channels or search demand.');
+    list.innerHTML = empty(opportunities.length ? 'No opportunities match this filter.' : 'Scan competitor channels or search demand to find opportunities.');
     return;
   }
   list.innerHTML = filtered.map(opp => {
@@ -2002,10 +2359,10 @@ function renderRadar(opportunities = []) {
       : `<span class="status">${escapeHTML(label(opp.sourceType))}</span>`;
     const viewsMeta = opp.views
       ? `${Number(opp.views).toLocaleString()} views${opp.channelMedianViews ? ` vs ${Number(opp.channelMedianViews).toLocaleString()} median` : ''}`
-      : (opp.channelName || 'Signal evidence');
+      : '';
     const scorePill = (name, val) => `<span><small>${name}</small><b>${val !== null && val !== undefined ? `${val}` : 'N/A'}</b></span>`;
     const missing = (opp.missingSignals || []).length
-      ? `<p class="radar-missing">Unavailable signals (not invented): ${escapeHTML(opp.missingSignals.join(', '))}</p>`
+      ? `<p class="radar-missing">Missing data · ${escapeHTML(opp.missingSignals.map(label).join(', '))}</p>`
       : '';
     return `<article class="panel radar-card">
       <div class="radar-card-head">
@@ -2014,7 +2371,7 @@ function renderRadar(opportunities = []) {
       </div>
       <h3>${escapeHTML(opp.topic)}</h3>
       <p class="radar-angle">${escapeHTML(opp.angle || '')}</p>
-      <div class="meta-line">${escapeHTML(opp.channelName || '')} · ${escapeHTML(viewsMeta)}${opp.sourceUrl ? ` · <a class="source-link" href="${escapeHTML(opp.sourceUrl)}" target="_blank" rel="noopener">Source ↗</a>` : ''}</div>
+      <div class="meta-line">${escapeHTML([opp.channelName, viewsMeta].filter(Boolean).join(' · '))}${opp.sourceUrl ? ` · <a class="source-link" href="${escapeHTML(opp.sourceUrl)}" target="_blank" rel="noopener">Source ↗</a>` : ''}</div>
       <div class="radar-scores">
         ${scorePill('Demand', scores.demand)}
         ${scorePill('Fit', scores.channelFit)}
@@ -2023,7 +2380,7 @@ function renderRadar(opportunities = []) {
       </div>
       ${missing}
       <div class="radar-actions">
-        ${opp.status !== 'approved' ? `<button type="button" class="button primary small" data-approve-opp="${escapeHTML(opp.id)}">Approve → Backlog &amp; Operator</button>` : '<span class="status approved">✓ In editorial planning</span>'}
+        ${opp.status !== 'approved' ? `<button type="button" class="button primary small" data-approve-opp="${escapeHTML(opp.id)}">Approve for planning</button>` : '<span class="status approved">In editorial planning</span>'}
         ${opp.status !== 'dismissed' ? `<button type="button" class="button ghost small" data-dismiss-opp="${escapeHTML(opp.id)}">Dismiss</button>` : ''}
       </div>
     </article>`;
@@ -2097,7 +2454,7 @@ function renderRunReceiptPanel(item) {
       <div><p class="eyebrow">SHAREABLE RUN RECEIPT</p><h3>Truthful build &amp; cost card</h3><p>Export a verified summary card of runtime, Shorts, cost, models, and Evidence Desk status.</p></div>
       <div class="inline-actions">
         <button type="button" class="button secondary small" data-load-receipt="${escapeHTML(item.id)}">Generate receipt card</button>
-        <a class="button ghost small" href="/api/content/${encodeURIComponent(item.id)}/receipt.svg" target="_blank" rel="noopener">Open SVG ↗</a>
+        <a class="button ghost small" href="${contentAsset(item.id, 'receipt.svg')}" target="_blank" rel="noopener">Open SVG ↗</a>
       </div>
     </div>
     <div id="run-receipt-stage" class="receipt-stage hidden"></div>
@@ -2206,6 +2563,11 @@ $('#radar-scan-form')?.addEventListener('submit', async event => {
   }
 });
 
+$('#ingest-url-input').addEventListener('input', () => {
+  ui.ingestedContext = null;
+  $('#ingest-preview').classList.add('hidden');
+});
+
 $('#ingest-url-button')?.addEventListener('click', async () => {
   const input = $('#ingest-url-input');
   const url = input?.value?.trim();
@@ -2215,6 +2577,7 @@ $('#ingest-url-button')?.addEventListener('click', async () => {
   btn.textContent = 'Ingesting…';
   try {
     const res = await api('/api/ingest-url', { method: 'POST', body: JSON.stringify({ url }) });
+    if (input.value.trim() !== url) return;
     const brief = res.result;
     ui.ingestedContext = {
       sourceUrl: brief.url,
@@ -2235,7 +2598,7 @@ $('#ingest-url-button')?.addEventListener('click', async () => {
     showToast(error.message, 'error');
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Ingest URL';
+    btn.textContent = 'Import';
   }
 });
 
@@ -2245,6 +2608,7 @@ document.addEventListener('click', async event => {
     const recipe = (ui.state?.recipes || []).find(r => r.id === recipeBtn.dataset.selectRecipe);
     const form = $('#generate-form');
     if (recipe && form) {
+      form.dataset.dirty = 'true';
       form.elements.recipeId.value = recipe.id;
       if (!form.elements.topic.value.trim()) form.elements.topic.value = recipe.suggestedTopics[0] || '';
       form.elements.style.value = recipe.style;
@@ -2301,7 +2665,7 @@ document.addEventListener('click', async event => {
       if (stage) {
         stage.classList.remove('hidden');
         stage.innerHTML = `
-          <div class="receipt-svg-wrap"><img src="/api/content/${encodeURIComponent(loadReceipt.dataset.loadReceipt)}/receipt.svg" alt="Run receipt card"></div>
+          <div class="receipt-svg-wrap"><img src="${contentAsset(loadReceipt.dataset.loadReceipt, 'receipt.svg')}" alt="Run receipt card"></div>
           <div class="inline-actions">
             <button type="button" class="button primary small" data-copy-receipt-x>Copy X post</button>
             <button type="button" class="button secondary small" data-copy-receipt-md>Copy Markdown</button>
@@ -2413,13 +2777,20 @@ $('#idea-form').addEventListener('submit', async event => {
   try {
     await mutate('/api/ideas', 'POST', values, 'Idea added to the backlog.');
     $('#idea-dialog').close();
-    event.currentTarget.reset();
+    $('#idea-form').reset();
   } catch (_error) { /* toast already shown */ }
 });
 
 $('#profile-form').addEventListener('submit', async event => {
   event.preventDefault();
   const values = Object.fromEntries(new FormData(event.currentTarget));
+  if (values.timezone) {
+    try { new Intl.DateTimeFormat(undefined, { timeZone: values.timezone }); }
+    catch {
+      event.currentTarget.elements.timezone.focus();
+      return showToast('Enter a time zone such as America/Chicago or UTC.', 'error');
+    }
+  }
   values.bannedTopics = values.bannedTopics.split(',').map(value => value.trim()).filter(Boolean);
   try {
     await mutate('/api/profile', 'PUT', values, 'Channel setup saved.');
@@ -2442,6 +2813,7 @@ $('#profile-form').addEventListener('submit', async event => {
       bgm_volume: values.bgmVolume ? Number(values.bgmVolume) : 0.16,
       pronunciation_lexicon: values.pronunciationLexicon || ''
     }, 'Operator settings saved.');
+    delete $('#profile-form').dataset.dirty;
   } catch (_error) { /* toast already shown */ }
 });
 
@@ -2472,14 +2844,16 @@ function connectLiveEvents(workspaceId = 'default') {
   source.onerror = () => { ui.sseConnected = false; };
 }
 
-const initialView = location.hash.slice(1);
-if (['overview', 'portfolio', 'operator', 'pipeline', 'radar', 'calendar', 'analytics', 'engagement', 'readiness', 'settings'].includes(initialView)) switchView(initialView);
+switchView(location.hash.slice(1));
+window.addEventListener('hashchange', () => {
+  const view = location.hash.slice(1) || 'overview';
+  if (view !== ui.currentView) switchView(view);
+});
 
 $('#workspace-switcher')?.addEventListener('change', event => {
   switchWorkspace(event.currentTarget.value);
 });
 $('#new-workspace-button')?.addEventListener('click', () => $('#workspace-dialog')?.showModal());
-$('#portfolio-create-button')?.addEventListener('click', () => $('#workspace-dialog')?.showModal());
 
 $('#workspace-form')?.addEventListener('submit', async event => {
   event.preventDefault();

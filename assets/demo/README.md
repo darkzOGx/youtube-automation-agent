@@ -1,4 +1,20 @@
-# Demo capture specification
+# Dashboard assets
+
+The [README](../../README.md) shows the fictional Engineering Lab channel from `npm run demo`. The screenshots use [four AI-generated illustrations](artwork/README.md). When an H.264 encoder is available, the demo builds temporary silent previews from these stills.
+
+| [Overview](../screenshots/overview.png) | [AI operator](../screenshots/operator.png) | [Review studio](../screenshots/review.png) |
+| :---: | :---: | :---: |
+| ![Engineering Lab review queue](../screenshots/overview.png) | ![Channel strategy](../screenshots/operator.png) | ![Concorde video preview](../screenshots/review.png) |
+
+### Interface artwork
+
+| Mark | Channel avatar | First video | Empty queue |
+| :---: | :---: | :---: | :---: |
+| <img src="../../dashboard/mark.svg" width="52" alt="Orange play mark"> | <img src="../../dashboard/channel.svg" width="74" alt="Sunset over a lake"> | <img src="../../dashboard/first-video.svg" width="166" alt="Video editor with an audio timeline"> | <img src="../../dashboard/queue.svg" width="110" alt="Stack of video previews"> |
+
+The dashboard serves [Inter](../../dashboard/fonts/inter-latin-wght-normal.woff2) locally under the [SIL Open Font License](../../dashboard/fonts/LICENSE). See [screenshot instructions](../../CONTRIBUTING.md#readme-screenshots) to refresh these views.
+
+## Recording a real production
 
 Capture a real YouTube Automation Agent run in approximately 30–45 seconds:
 

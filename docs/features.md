@@ -2,6 +2,7 @@
 
 Detailed walkthroughs of each part of YouTube Automation Agent. For installation and configuration, start with the [README](../README.md).
 
+- [Finding and reviewing a video](#finding-and-reviewing-a-video)
 - [Multi-Channel Command Center](#multi-channel-command-center)
 - [Production readiness](#production-readiness)
 - [Autonomous Channel Operator](#autonomous-channel-operator)
@@ -16,30 +17,42 @@ Detailed walkthroughs of each part of YouTube Automation Agent. For installation
 - [Outcome & ROI Studio](#outcome--roi-studio)
 - [Scene-aware retention](#scene-aware-retention)
 - [Audience Engagement Studio](#audience-engagement-studio)
+- [Outlier radar](#content-opportunity-radar-outlier-finder)
+- [Localization and dubbing](#localization--dubbing-studio)
+- [Captions, B-roll, motion and music](#kinetic-captions-stock-b-roll-motion--auto-ducked-music)
+- [Recipes and URL import](#viral-channel-recipes--url--github-repo-ingest)
+- [Feed simulator, receipts and export packs](#youtube-feed-simulator-run-receipts--export-packs)
+- [MCP server and demo](#mcp-server--interactive-demo-sandbox)
 - [Automation schedule](#automation-schedule)
 - [Activation measurement and privacy](#activation-measurement-and-privacy)
 
-Review Studio, mentioned throughout, is the **Content review** panel for each video.
+## Finding and reviewing a video
+
+**Overview** shows up to three videos awaiting a decision. Choose **Awaiting review** to see the review queue, including videos that need fixes. The queue and search cover the latest 50 productions in the selected channel. **Calendar & ideas** shows the next 30 days in the channel time zone. Select a highlighted date to filter releases.
+
+Press **Ctrl K** or **⌘ K** to find a recent video, switch views or run a command. **N** opens video creation. On phones, open the menu to switch channels.
+
+Open a video to enter **Review studio**. Check the preview, quality issues, metadata and approval controls under **Details**. The other tabs cover scenes, evidence, Shorts, packaging and distribution. Changing tabs keeps your edits in the open form. Save changes before closing the dialog. When the browser cannot play the MP4, use **Download MP4**.
 
 ## Multi-Channel Command Center
 
-Open **Multi-channel** in the sidebar (or switch channels from the topbar workspace selector) to operate multiple channels without cross-channel leakage. Existing single-channel installations are automatically adopted in-place as the `default` workspace with all productions, checkpoints, schedules, and credentials intact.
+Open **Channels** to compare workspaces. Use the channel selector at the top of the sidebar to switch. Existing single-channel installations are automatically adopted in-place as the `default` workspace with all productions, checkpoints, schedules, and credentials intact.
 
-Each additional channel workspace gets its own SQLite database (`data/workspaces/<id>/youtube_automation.db`), private `0600` credential and OAuth token files (`config/workspaces/<id>/`), isolated media directories, independent readiness/approval/monthly-budget gates, and separate learning baselines. Enable **Strict key isolation** when creating a workspace if it must not inherit global `.env` AI keys; YouTube OAuth credentials and tokens are always strictly isolated per channel. Requests and background jobs bind to their target workspace via `x-workspace-id` (stored per browser tab in `sessionStorage`), and unknown workspace IDs fail closed with `404`.
+Each additional channel workspace gets its own database (`data/workspaces/<id>/youtube_automation.db`), credentials and OAuth tokens (`config/workspaces/<id>/`), media directories, review settings and learning history. The strategy’s monthly budget is a planning target. Keep shared provider keys out of the process environment if you need different credentials per channel. Requests and background jobs use the selected workspace. The browser keeps the selection per tab and sends `x-workspace-id`. Unknown workspace IDs return `404`.
 
 ## Production readiness
 
-Before activating autonomous production, open **Production readiness** in the dashboard and choose **Run verified check**. The gate makes small live text and narration requests, verifies access to the connected YouTube channel, creates and decodes a temporary MP4 containing audio and video, and validates every queued upload's metadata. It never creates or uploads a YouTube video, and temporary probe assets are deleted after the run.
+Before activating autonomous production, open **Readiness** in the dashboard and choose **Run verified check**. The gate makes small live text and narration requests, verifies access to the connected YouTube channel, creates and decodes a temporary MP4 containing audio and video, and validates every queued upload's metadata. It never creates or uploads a YouTube video, and temporary probe assets are deleted after the run.
 
 AI image generation can incur a larger provider charge, so its live probe is a separate opt-in checkbox. Without that checkbox, image configuration is reported as verified, skipped, or using the built-in gradient fallback without making a paid image request.
 
-AI video verification has its own **Include paid video probe** checkbox. When enabled, the agent creates the provider's shortest supported test clip, records the external task and model, downloads and decodes the MP4, then removes the temporary asset. It never silently tries a second paid provider.
+AI video verification has its own **Include paid video probe** checkbox. When enabled, the agent requests a short test clip, downloads and decodes the MP4, then removes the temporary asset. Check the [provider-specific limits](providers.md#before-requesting-a-paid-clip) first. The probe uses a single provider.
 
 Results persist locally in SQLite with exact remediation steps. A recorded blocking failure stops autonomous generation and publishing until a later run passes; manual work remains available when readiness has never been checked or the last result is older than 24 hours.
 
 ## Autonomous Channel Operator
 
-Open **Autonomous operator** in the dashboard and describe the channel outcome, not a task list. Set the objective, audience, content pillars, publishing cadence, success metric, and boundaries, then choose **Activate & run now**.
+Open **AI operator** in the dashboard and describe the outcome you want for the channel. Set the objective, audience, content pillars, publishing cadence, success metric, and boundaries, then choose **Activate & run now**.
 
 The operator refreshes YouTube trend and configured-competitor signals, checks recent channel topics, creates an evidence-labeled editorial plan, and sends each planned video through strategy, script, thumbnail, SEO, production, and workflow management. Active strategies also guide scheduled generation at the requested weekly cadence. Operator runs, decisions, progress, and failures persist in SQLite and remain visible in the dashboard.
 
@@ -55,13 +68,13 @@ Autonomous Operator runs preserve their research and editorial plan, so **Resume
 
 Local slideshow rendering is the default, so upgrading does not start paid video requests. The slideshow is rendered in headless Chromium (install it once with `npx playwright install chromium`) and assembled with FFmpeg. Generated images fill each slide; slides without an image use a gradient background.
 
-To generate real clips, choose a provider in **Channel setup**, set a paid-seconds cap, then run the separately opted-in paid video readiness probe. The supported providers and their clip limits are listed in [AI providers](providers.md#video).
+For generated clips, choose a provider in **Channel setup** and set the paid-seconds cap. Review the [provider guide](providers.md#video) before opting into a paid readiness probe.
 
 Long-form productions use hybrid assembly: the agent generates bounded provider clips for the hook and important sections, fills the remaining timeline locally, mixes the existing narration, and keeps the generated caption file alongside the production. As soon as a provider returns its task ID, the agent persists it before polling, so interrupted jobs can resume that known task instead of submitting it again. If a provider fails, the production falls back to the local slideshow.
 
 ## Scene Repair Studio and narration
 
-Every production keeps a durable scene manifest with its narration, visual prompt, timing, provider/task identity, asset origin, rights state, evidence links, and revision history. Open **Scene Repair Studio** inside Review Studio to edit a scene, change its order, lock a scene that already works, upload a licensed replacement asset, or regenerate only that scene.
+Every production keeps a durable scene manifest with its narration, visual prompt, timing, provider/task identity, asset origin, rights state, evidence links, and revision history. Open **Scenes** inside Review Studio to edit a scene, change its order, lock a scene that already works, upload a licensed replacement asset, or regenerate only that scene.
 
 Paid video regeneration always shows the provider and generated seconds and requires a separate confirmation. Uploaded assets require an explicit rights confirmation. Narration edits invalidate that scene's audio and factual review; live narration must be regenerated and any new factual claim must be reviewed against verified evidence before approval.
 
@@ -73,7 +86,7 @@ When the timeline is ready, **Rebuild final video** creates a new MP4 and scene-
 
 ## Shorts Repurposing Studio
 
-Open **Shorts Repurposing Studio** inside Review Studio and choose **Create 3 Short drafts**. The agent selects self-contained windows from the durable scene timeline and preserves the exact source-scene IDs, start time, duration, rationale, title, description, tags, layout, and inherited review evidence for each candidate. Draft selection is local and does not call an AI provider.
+Open **Shorts** inside Review Studio and choose **Create 3 Short drafts**. The agent selects self-contained windows from the durable scene timeline and preserves the exact source-scene IDs, start time, duration, rationale, title, description, tags, layout, and inherited review evidence for each candidate. Draft selection is local and does not call an AI provider.
 
 Choose a blurred-canvas, center-crop, or stacked-focus layout, then render a real 9:16 MP4 with mobile-safe burned captions and a separate SRT file. The source video and narration are reused, so the default workflow does not spend new image, video, or TTS credits. Changing the layout invalidates the prior render and requires a fresh local render.
 
@@ -81,7 +94,7 @@ Every Short has its own approval and schedule. Scheduling remains blocked until 
 
 ## Evidence desk
 
-Every production has an **Evidence desk** inside Review Studio. Autonomous research carries exact YouTube source metadata into the production, while AI-generated scripts list the factual claims that need review. Add any official articles, datasets, asset licenses, or other evidence the script needs, verify each source, and connect it to the claims it supports.
+Open **Evidence** inside Review Studio to check the sources for a production. Autonomous research carries exact YouTube source metadata into the production, while AI-generated scripts list the factual claims that need review. Add any official articles, datasets, asset licenses, or other evidence the script needs, verify each source, and connect it to the claims it supports.
 
 A claim can be approved only when it links to a verified source. Unsupported claims remain blocking, and an intentional waiver requires a reviewer note. Productions with no externally verifiable factual claims are marked as not requiring provenance review. The separate factual-review and media-rights attestations remain required before scheduling.
 
@@ -89,7 +102,7 @@ Use the altered or synthetic media control only when the video contains realisti
 
 ## Discoverability preflight
 
-Every saved production receives an optional **DarkzSEO Discoverability Preflight** in Review Studio after metadata and provenance are assembled. The bundled content auditor reviews a canonical content package (not the private dashboard) with versioned GEO, AIO, AEO, and web-search checks, and stores the engine version, schema version, severity summary, stable rule IDs, and individual findings in SQLite.
+Find the optional **DarkzSEO Discoverability Preflight** under **Packaging** in Review Studio after metadata and provenance are assembled. The bundled content auditor reviews a canonical content package (not the private dashboard) with versioned GEO, AIO, AEO, and web-search checks, and stores the engine version, schema version, severity summary, stable rule IDs, and individual findings in SQLite.
 
 Findings are advisory. Keep a useful recommendation as actionable, or dismiss a false positive with a reviewer reason that carries forward to matching findings on later audits. The bundled audit requires no Python package and never silently changes scripts or metadata. Python is only needed to test an external DarkzSEO checkout, described next.
 
@@ -141,39 +154,39 @@ When three or more commenters ask for the same thing, the analysis mines an **au
 
 ## Content Opportunity Radar (Outlier Finder)
 
-Open **Outlier radar** in the dashboard (or call `POST /api/opportunities/scan`). The radar combines configured-competitor video velocity and **outlier multipliers** (video views divided by that channel's median views, surfacing 2.5x–10x breakout topics), audience-requested themes from real comments, channel history deduplication, and explicit YouTube search demand.
+Open **Outlier radar** (or call `POST /api/opportunities/scan`). The radar fetches up to 15 recent uploads per configured competitor, requires at least three videos with positive views and flags those at 2.5× the channel median or higher. A keyword search samples up to ten popular videos from the last 90 days. Views on these videos are an indirect signal of interest. The scan also considers requests from comments and checks for topics your channel has covered.
 
 Every opportunity shows transparent component scores (`Demand`, `Channel Fit`, `Freshness`, `Competition Gap`, and `Confidence`) alongside any unavailable signals—missing data is explicitly listed rather than invented, and simulated evidence is never persisted. Approving an opportunity requires explicit operator confirmation (`confirmed: true`), promotes it to the idea backlog with source provenance intact, and unlocks it for Autonomous Channel Operator planning.
 
 ## Localization & Dubbing Studio
 
-Inside **Content review**, open **Localization & Dubbing Studio** to translate an approved or drafted production into 10 target languages (Spanish, Hindi, Portuguese, French, German, Arabic, Japanese, Korean, Indonesian, Italian) without mutating the source-language production.
+In **Review studio → Distribution**, choose **Translate & dub**. Available languages are Spanish, Hindi, Portuguese, French, German, Arabic, Japanese, Korean, Indonesian and Italian. Each edition leaves the original production intact.
 
 Each language package preserves proper nouns, factual claims, scene timing, synthetic-media disclosures, and intentional-silence decisions. It writes localized `.srt` and `.ass` captions, reuses your TTS provider to generate dubbed narration, and muxes a standalone dubbed MP4 reusing the original visuals with zero extra video-generation spend. Every language requires separate human approval before publishing localized titles, descriptions, and captions through supported YouTube APIs, and generates an explicit YouTube Studio checklist for multi-audio track upload.
 
 ## Kinetic Captions, Stock B-Roll, Motion & Auto-Ducked Music
 
-- **Kinetic word-by-word captions:** Choose `kinetic-pop` (Shorts active-word gold pop-in), `karaoke-bold`, `clean-bottom`, or `classic-srt` when proposing or editing Shorts and videos. Both `.srt` and animated `.ass` files are generated and burned via FFmpeg.
+- **Captions.** Long-form productions include a separate `.srt` file. Render Shorts with `kinetic-pop`, `karaoke-bold`, `clean-bottom` or `classic-srt`. Animated styles use `.ass` for burn-in and keep an SRT file alongside the Short.
 - **Ken Burns motion & transitions:** Local slideshow assembly applies smooth FFmpeg `zoompan` Ken Burns motion and varied `xfade` transitions (`VIDEO_MOTION_EFFECT=kenburns`, or `static` for fixed crossfades).
-- **Free stock B-roll:** Configure `PEXELS_API_KEY` or `PIXABAY_API_KEY` to fetch cached stock video/photo clips with automatic Evidence Desk license provenance.
+- **Stock B-roll.** Set `PEXELS_API_KEY` or `PIXABAY_API_KEY` to fetch and cache clips and photos. Check source licenses and add supporting records to **Evidence** before confirming rights.
 - **Auto-ducked music bed & `-14 LUFS` broadcast mastering:** Set `BGM_TRACK_PATH` (or configure it in **Channel setup**) to loop royalty-free background music mixed under narration with FFmpeg `sidechaincompress` ducking, mastered to `-14 LUFS` (`loudnorm=I=-14:TP=-1.5:LRA=11`) across long-form videos, Shorts, and dubbed MP4s.
 - **Spoken-only pronunciation lexicon & ordered TTS fallback:** Define `term = spoken pronunciation` rules in **Channel setup** so TTS pronounces technical/brand terms accurately while visible `.ass`/`.srt` captions and translated proper nouns stay untouched. If a primary TTS provider fails, synthesis falls back automatically across remaining configured real TTS providers.
 
 ## Viral Channel Recipes & URL / GitHub Repo Ingest
 
-- **Channel Recipes:** Pick a built-in niche recipe (`faceless-history`, `ai-tech-digest`, `storytime-shorts`, `github-repo-explainer`, `quiz-did-you-know`) from the dashboard, CLI (`youtube-automation-agent recipes`), or MCP server to pre-fill format, length, captions, and editorial guardrails.
-- **URL / GitHub Repo → Video + 3 Shorts:** Paste any public GitHub repository URL, release note, blog post, or article into **Create video → Ingest URL** (or run `npx youtube-automation-agent create --from-url <url> --short`). Private/loopback hosts are blocked, key takeaways are extracted, and the original URL is preserved for Evidence Desk provenance.
+- **Channel recipes.** Choose `faceless-history`, `ai-tech-digest`, `storytime-shorts`, `github-repo-explainer` or `quiz-did-you-know`. Review the suggested topic, format, length, captions and motion before starting. Run `node bin/cli.js recipes` to list the presets.
+- **URL import.** In **Create video**, paste a public GitHub repository, release note, article or blog post into **Source URL** and select **Import**. Check the suggested topic before generating. Add and verify the source in **Evidence**. After generation, use **Shorts** to propose vertical clips.
 
 ## YouTube Feed Simulator, Run Receipts & Export Packs
 
-- **YouTube Feed Simulator:** Inside Review Studio, preview your thumbnail and title inside a realistic YouTube Home Feed or Mobile Search layout (dark and light themes) side by side with live YouTube peers (or clearly labeled neutral layout cards when offline), plus a 60-character mobile truncation check.
-- **Shareable Run Receipt:** Generate a truthful 1200×630 SVG build card (`/api/content/:productionId/receipt.svg`) plus one-click X and Markdown summaries showing real MP4 verification, runtime, Shorts count, known API cost, models, and Evidence Desk claim counts.
-- **Multi-Platform Export Pack:** Export ready-to-post copy for YouTube Shorts, TikTok, Instagram Reels, an X Thread (<= 280 chars/post), and LinkedIn plus a local media manifest under `data/exports/<productionId>/`.
+- **Packaging.** Preview a title and thumbnail in the YouTube Feed Simulator. Switch between desktop and mobile, light and dark, and check the 60-character mobile title preview. When live peers are unavailable the simulator uses labeled layout examples.
+- **Distribution → Generate receipt card** creates a 1200 × 630 SVG with runtime, Shorts count, known costs, models and claim counts. Copy the X or Markdown summary or open `/api/content/:productionId/receipt.svg`.
+- **Distribution → Build & save export pack** writes a Markdown guide and JSON manifest to `data/exports/<productionId>/` in the default workspace. It includes copy for YouTube Shorts, TikTok, Instagram Reels, X and LinkedIn, plus paths to existing assets. The media files stay in place.
 
 ## MCP Server & Interactive Demo Sandbox
 
-- **MCP Server:** Run `npm run mcp` or `npx youtube-automation-agent mcp` (configured in `mcp/youtube-automation-agent.mcp.json` and `skills/youtube-automation-agent/SKILL.md`) to drive pipeline status, recipes, URL ingest, Shorts drafting, export packs, receipts, and outlier radar directly from Claude Code, Cursor, Windsurf, or Antigravity.
-- **Interactive Demo Sandbox:** Run `npm run demo` to launch the full dashboard against an isolated temporary SQLite database pre-populated with clearly labeled sandbox data and live YouTube publishing disabled.
+- **MCP server.** Run `npm run mcp` or use the [client configuration](../README.md#mcp-server). The server works with the default workspace. It can list recipes, read a URL, create an idea, prepare a brief, check opportunities and retention, propose Shorts, and build export packs and receipts. Use the dashboard for pipeline and calendar views, video generation and publishing.
+- **Interactive demo.** Run `npm run demo` for an isolated dashboard with temporary SQLite data, [AI-generated artwork](../assets/demo/artwork/README.md) and publishing disabled.
 
 ## Automation schedule
 

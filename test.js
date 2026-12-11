@@ -4439,6 +4439,13 @@ class SystemTest {
         throw new Error('Demo export pack failed');
       }
 
+      // The search index and queue must agree with the saved review title.
+      const draft = await agent.db.getProductionBundle('demo_prod_concorde');
+      await agent.db.saveContentReview(draft.id, {
+        status: draft.review_status, qualityChecks: draft.qualityChecks,
+        editorData: { ...draft.editorData, title: 'Revised Concorde title' }
+      });
+
       // Verify HTTP endpoints live on an ephemeral loopback port in Demo Mode
       const server = await new Promise(resolve => {
         const s = agent.app.listen(0, '127.0.0.1', () => resolve(s));
@@ -4448,6 +4455,10 @@ class SystemTest {
         const dashRes = await fetch(`${base}/api/dashboard`).then(r => r.json());
         if (!dashRes.system?.demoMode || !dashRes.recipes?.length || !dashRes.opportunities?.length) {
           throw new Error('Demo /api/dashboard missing demoMode, recipes, or opportunities');
+        }
+        const row = dashRes.pipeline.find(item => item.id === draft.id);
+        if (row?.title !== 'Revised Concorde title' || 'editor_data' in row) {
+          throw new Error('Dashboard should use the saved title without returning the raw review form');
         }
         const svgRes = await fetch(`${base}/api/content/demo_prod_concorde/receipt.svg`);
         const svgBody = await svgRes.text();
