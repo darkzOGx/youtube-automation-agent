@@ -23,9 +23,9 @@ async function save(page, name) {
 
 withDashboard(async page => {
   await fs.mkdir(output, { recursive: true });
-  await save(page, 'overview.png');
+  await save(page, 'studio-overview.png');
   await page.click('[data-view="operator"]');
-  await save(page, 'operator.png');
+  await save(page, 'studio-operator.png');
   await page.click('[data-view="pipeline"]');
   if (await page.locator('.pipeline-item').count()) {
     await page.locator('.pipeline-item').first().click();
@@ -34,7 +34,7 @@ withDashboard(async page => {
       const video = document.querySelector('.preview video');
       return !video || video.readyState >= 1 || Boolean(video.error);
     });
-    await save(page, 'review.png');
+    await save(page, 'studio-review.png');
   } else {
     console.warn('Review screenshot skipped. This channel has no productions.');
   }

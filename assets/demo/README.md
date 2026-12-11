@@ -2,9 +2,9 @@
 
 The [README](../../README.md) shows the fictional Engineering Lab channel from `npm run demo`. The screenshots use [four AI-generated illustrations](artwork/README.md). When an H.264 encoder is available, the demo builds temporary silent previews from these stills.
 
-| [Overview](../screenshots/overview.png) | [AI operator](../screenshots/operator.png) | [Review studio](../screenshots/review.png) |
+| [Overview](../screenshots/studio-overview.png) | [AI operator](../screenshots/studio-operator.png) | [Review studio](../screenshots/studio-review.png) |
 | :---: | :---: | :---: |
-| ![Engineering Lab review queue](../screenshots/overview.png) | ![Channel strategy](../screenshots/operator.png) | ![Concorde video preview](../screenshots/review.png) |
+| ![Engineering Lab review queue](../screenshots/studio-overview.png) | ![Channel strategy](../screenshots/studio-operator.png) | ![Concorde video preview](../screenshots/studio-review.png) |
 
 ### Interface artwork
 

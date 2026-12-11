@@ -8,7 +8,7 @@
 
 [Quick start](#quick-start) · [Features](#features) · [AI providers](#ai-providers) · [Automation](#automation) · [CLI, MCP and Docker](#cli-mcp-and-docker) · [Docs](#docs)
 
-[![Engineering Lab's Overview shows three videos awaiting review, completed jobs and a scheduled release.](assets/screenshots/overview.png)](assets/screenshots/overview.png)
+[![Engineering Lab's Overview shows three videos awaiting review, completed jobs and a scheduled release.](assets/screenshots/studio-overview.png)](assets/screenshots/studio-overview.png)
 
 ## Quick start
 
@@ -58,7 +58,7 @@ Rendering uses Chromium and FFmpeg. The optional `ffmpeg-static` dependency norm
 
 | [AI operator](docs/features.md#autonomous-channel-operator) | [Review studio](docs/features.md#finding-and-reviewing-a-video) |
 | :--- | :--- |
-| [![AI operator with channel goals, audience and publishing cadence](assets/screenshots/operator.png)](assets/screenshots/operator.png) | [![Review studio with a playable cut, quality checks, metadata and scheduling controls](assets/screenshots/review.png)](assets/screenshots/review.png) |
+| [![AI operator with channel goals, audience and publishing cadence](assets/screenshots/studio-operator.png)](assets/screenshots/studio-operator.png) | [![Review studio with a playable cut, quality checks, metadata and scheduling controls](assets/screenshots/studio-review.png)](assets/screenshots/studio-review.png) |
 
 ### Plan a channel
 
