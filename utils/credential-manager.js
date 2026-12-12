@@ -4,7 +4,7 @@ const { google } = require('googleapis');
 const inquirer = require('inquirer');
 const chalk = require('chalk');
 const { Logger } = require('./logger');
-const { PROVIDERS, GEMINI_MODELS, GEMINI_DEFAULT_MODEL } = require('./ai-text-service');
+const { PROVIDERS, GEMINI_MODELS, GEMINI_DEFAULT_MODEL, ANTHROPIC_MODELS, ANTHROPIC_DEFAULT_MODEL } = require('./ai-text-service');
 
 // API keys and OAuth tokens are owner-only (0600). writeFile's mode applies only
 // when the file is created, so files written by older versions are tightened too.
@@ -229,6 +229,33 @@ class CredentialManager {
 
     await this.saveCredentials();
     console.log(chalk.green('✅ Gemini credentials configured successfully!'));
+  }
+
+  // Anthropic Setup
+  async setupAnthropicCredentials() {
+    console.log(chalk.cyan('\nAnthropic Claude Setup'));
+    console.log(chalk.gray('Get your API key from: https://platform.claude.com/settings/keys'));
+
+    const { apiKey, model } = await inquirer.prompt([
+      {
+        type: 'password',
+        name: 'apiKey',
+        mask: '*',
+        message: 'Enter your Anthropic API Key:',
+        validate: input => input.startsWith('sk-ant-') || 'Invalid Anthropic key format (starts with sk-ant-)'
+      },
+      {
+        type: 'list',
+        name: 'model',
+        message: 'Choose a model:',
+        choices: [...ANTHROPIC_MODELS],
+        default: ANTHROPIC_DEFAULT_MODEL
+      }
+    ]);
+
+    this.credentials.aiProvider = { provider: 'anthropic', apiKey, model };
+    await this.saveCredentials();
+    console.log(chalk.green('Anthropic configured successfully!'));
   }
 
   // OpenRouter Setup
@@ -598,6 +625,10 @@ class CredentialManager {
       return false;
     }
 
+    if (process.env.AI_PROVIDER === 'anthropic' && process.env.ANTHROPIC_API_KEY) {
+      return true;
+    }
+
     // Environment-variable based configuration (see utils/ai-text-service.js)
     const envKeys = [
       ...Object.values(PROVIDERS).map(p => p.envKey),
@@ -757,6 +788,7 @@ class CredentialManager {
         choices: [
           { name: 'OpenAI (GPT-6.2 Sol)', value: 'openai' },
           { name: 'Google Gemini (Gemini 4 Hydrogen)', value: 'gemini' },
+          { name: 'Anthropic Claude', value: 'anthropic' },
           { name: 'OpenRouter (400+ models, one API key)', value: 'openrouter' },
           { name: 'Kimi (Moonshot AI — K3.1 Pro)', value: 'kimi' },
           { name: 'MiMo (Xiaomi — V2.6 Pro)', value: 'mimo' },
@@ -772,6 +804,7 @@ class CredentialManager {
     switch (service) {
       case 'openai': return await this.setupOpenAICredentials();
       case 'gemini': return await this.setupGeminiCredentials();
+      case 'anthropic': return await this.setupAnthropicCredentials();
       case 'openrouter': return await this.setupOpenRouterCredentials();
       case 'kimi': return await this.setupKimiCredentials();
       case 'mimo': return await this.setupMiMoCredentials();

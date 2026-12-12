@@ -93,6 +93,10 @@ const PROVIDERS = {
   },
 };
 
+// Claude has its own API shape, so it sits outside the OpenAI-compatible presets.
+const ANTHROPIC_MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'];
+const ANTHROPIC_DEFAULT_MODEL = ANTHROPIC_MODELS[0];
+
 class AITextService {
   constructor(credentials = {}, options = {}) {
     this.logger = new Logger('AITextService');
@@ -111,6 +115,15 @@ class AITextService {
     const apiKey = credentials.aiProvider?.apiKey;
     const model = credentials.aiProvider?.model;
     const customBaseURL = credentials.aiProvider?.baseURL;
+
+    if (provider === 'anthropic' && apiKey) {
+      return this._initAnthropic(apiKey, model || (allowEnv ? process.env.ANTHROPIC_MODEL : null));
+    }
+    // From the environment only when asked for, so that a stray ANTHROPIC_API_KEY
+    // never starts billing on its own.
+    if (!provider && allowEnv && process.env.AI_PROVIDER === 'anthropic' && process.env.ANTHROPIC_API_KEY) {
+      return this._initAnthropic(process.env.ANTHROPIC_API_KEY, process.env.ANTHROPIC_MODEL);
+    }
 
     if (provider && PROVIDERS[provider] && (apiKey || PROVIDERS[provider].local)) {
       const preset = PROVIDERS[provider];
@@ -182,6 +195,43 @@ class AITextService {
     }
   }
 
+  _initAnthropic(apiKey, model) {
+    const Anthropic = require('@anthropic-ai/sdk');
+    this.anthropic = new Anthropic({ apiKey });
+    this.defaultModel = model || ANTHROPIC_DEFAULT_MODEL;
+    this.model = this.defaultModel;
+    this.providerName = 'Anthropic';
+    this.logger.info(`Anthropic initialized (model: ${this.model})`);
+  }
+
+  async _generateAnthropicText(model, prompt, maxTokens) {
+    // Thinking counts against max_tokens, so the small budgets the agents ask
+    // for would cut replies off. Current models reject temperature.
+    const request = {
+      model,
+      max_tokens: Math.max(maxTokens, 16000),
+      messages: [{ role: 'user', content: prompt }]
+    };
+    // Models with safety classifiers can retry a declined request on a fallback.
+    if (/^claude-(opus-5|sonnet-5-5|fable-5)/.test(model)) {
+      request.betas = ['server-side-fallback-2026-07-01'];
+      request.fallbacks = 'default';
+    }
+
+    const response = await this.anthropic.beta.messages.stream(request).finalMessage();
+    if (response.stop_reason === 'refusal') {
+      throw new Error('Anthropic declined this request. Rephrase the topic and try again.');
+    }
+    if (response.stop_reason === 'max_tokens') {
+      throw new Error('Anthropic ran out of output tokens before finishing the reply.');
+    }
+    const text = response.content.filter(block => block.type === 'text').map(block => block.text).join('');
+    if (!this._hasText(text)) {
+      throw new Error('Anthropic returned an empty response.');
+    }
+    return text;
+  }
+
   setModelOverride(model) {
     const trimmed = String(model || '').trim();
     this.model = trimmed || this.defaultModel || this.model;
@@ -192,6 +242,8 @@ class AITextService {
     const model = options.model || this.model;
     const maxTokens = options.maxTokens || 2048;
     const temperature = options.temperature ?? 0.7;
+
+    if (this.anthropic) return this._generateAnthropicText(model, prompt, maxTokens);
 
     if (this.gemini) {
       const config = { maxOutputTokens: maxTokens };
@@ -319,8 +371,8 @@ class AITextService {
   }
 
   isAvailable() {
-    return !!(this.client || this.gemini);
+    return !!(this.client || this.gemini || this.anthropic);
   }
 }
 
-module.exports = { AITextService, PROVIDERS, GEMINI_MODELS, GEMINI_DEFAULT_MODEL };
+module.exports = { ANTHROPIC_MODELS, ANTHROPIC_DEFAULT_MODEL, AITextService, PROVIDERS, GEMINI_MODELS, GEMINI_DEFAULT_MODEL };
