@@ -45,6 +45,7 @@ class SystemTest {
       { name: 'Resumable Generation Checkpoints', test: () => this.testResumableGenerationCheckpoints() },
       { name: 'API Validation and Security', test: () => this.testAPIValidationAndSecurity() },
       { name: 'Publishing Safety', test: () => this.testPublishingSafety() },
+      { name: 'Made For Kids Declaration', test: () => this.testMadeForKids() },
       { name: 'Multi-Provider Credential Validation', test: () => this.testCredentialValidation() },
       { name: 'AI Text Service Token Compatibility', test: () => this.testAITextServiceTokenParams() },
       { name: 'Placeholder Scheduling Guard', test: () => this.testPlaceholderSchedulingGuard() },
@@ -4482,6 +4483,52 @@ class SystemTest {
         const fs = require('fs').promises;
         await fs.rm(path.dirname(agent.demoAssetsDir), { recursive: true, force: true }).catch(() => {});
       }
+    }
+  }
+  async testMadeForKids() {
+    const fs = require('fs').promises;
+    const os = require('os');
+    const path = require('path');
+    const { Database } = require('./database/db');
+    const { ProvenanceService } = require('./utils/provenance-service');
+    const { PublishingSchedulingAgent } = require('./agents/publishing-scheduling-agent');
+
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-kids-'));
+    const previous = process.env.MADE_FOR_KIDS_CHANNELS;
+    const db = new Database({ dbPath: path.join(directory, 'kids.db') });
+    try {
+      await db.initialize();
+      const provenance = new ProvenanceService(db);
+      await provenance.initialize('kids_override', {});
+      await provenance.review('kids_override', { madeForKids: false });
+      // A later review that says nothing about the audience keeps the choice.
+      await provenance.review('kids_override', { containsSyntheticMedia: true });
+
+      process.env.MADE_FOR_KIDS_CHANNELS = 'default';
+      const declared = async (productionId, workspaceId) => {
+        const agent = new PublishingSchedulingAgent(db, { workspaceId });
+        let status;
+        agent.youtube = { videos: { insert: async request => {
+          status = request.requestBody.status;
+          throw new Error('stop before upload');
+        } } };
+        agent.getVideoStream = async () => null;
+        await agent.uploadToYouTube({
+          productionId,
+          publishTime: new Date().toISOString(),
+          metadata: { seo: { title: 'Test title', description: 'x'.repeat(80), tags: ['one', 'two', 'three'] }, video: { path: 'unused.mp4' } }
+        }).catch(error => { if (error.message !== 'stop before upload') throw error; });
+        return status.selfDeclaredMadeForKids;
+      };
+
+      if (await declared('no_choice', 'default') !== true) throw new Error('A listed channel should declare made for kids');
+      if (await declared('no_choice', 'other') !== false) throw new Error('An unlisted channel should not declare made for kids');
+      if (await declared('kids_override', 'default') !== false) throw new Error('The per-video choice should win over the channel default');
+    } finally {
+      if (previous === undefined) delete process.env.MADE_FOR_KIDS_CHANNELS;
+      else process.env.MADE_FOR_KIDS_CHANNELS = previous;
+      await db.close?.();
+      await fs.rm(directory, { recursive: true, force: true }).catch(() => {});
     }
   }
 }
