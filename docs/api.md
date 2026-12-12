@@ -129,6 +129,7 @@ curl -X POST http://localhost:3456/api/content/:contentId/approve \
 | Method | Route | Purpose |
 | --- | --- | --- |
 | GET, PATCH | `/api/content/:productionId` | Read or edit a production |
+| DELETE | `/api/content/:productionId` | Permanently delete a production that is not scheduled or on YouTube, with its media |
 | POST | `/api/content/:productionId/approve` | Approve for scheduling |
 | POST | `/api/content/:productionId/reject` | Reject a production |
 | POST | `/api/content/:productionId/retry` | Start a new generation job for this production |
