@@ -197,7 +197,7 @@ MIT. See [LICENSE](LICENSE). Model and API acknowledgments are in the [providers
 
 > This tool is for legitimate content creation. Comply with [YouTube's Terms of Service](https://www.youtube.com/t/terms) and Community Guidelines.
 
----
+
 
 ### More from darkzOGx
 
