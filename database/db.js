@@ -413,6 +413,7 @@ class Database {
         sources TEXT NOT NULL DEFAULT '[]',
         claims TEXT NOT NULL DEFAULT '[]',
         contains_synthetic_media INTEGER DEFAULT 0,
+        made_for_kids INTEGER,
         status TEXT DEFAULT 'not_required',
         summary TEXT NOT NULL DEFAULT '{}',
         reviewed_at TEXT,
@@ -720,12 +721,16 @@ class Database {
       caption_style: "TEXT NOT NULL DEFAULT 'kinetic-pop'"
     });
 
+    await this.ensureColumns('content_provenance', {
+      made_for_kids: 'INTEGER'
+    });
+
     // Insert default settings
     await this.insertDefaultSettings();
   }
 
   async ensureColumns(tableName, columns) {
-    const allowedTables = new Set(['production_scenes', 'channel_strategies', 'discoverability_audits', 'shorts_clips']);
+    const allowedTables = new Set(['production_scenes', 'channel_strategies', 'discoverability_audits', 'shorts_clips', 'content_provenance']);
     if (!allowedTables.has(tableName)) throw new Error(`Unsupported migration table: ${tableName}`);
     const existing = new Set((await this.getAllRows(`PRAGMA table_info(${tableName})`)).map(column => column.name));
     for (const [columnName, definition] of Object.entries(columns)) {
@@ -1477,11 +1482,12 @@ class Database {
   async saveContentProvenance(productionId, provenance = {}) {
     await this.executeQuery(
       `INSERT INTO content_provenance (
-        production_id, sources, claims, contains_synthetic_media, status, summary, reviewed_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
+        production_id, sources, claims, contains_synthetic_media, made_for_kids, status, summary, reviewed_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
       ON CONFLICT(production_id) DO UPDATE SET
         sources = excluded.sources, claims = excluded.claims,
         contains_synthetic_media = excluded.contains_synthetic_media,
+        made_for_kids = excluded.made_for_kids,
         status = excluded.status, summary = excluded.summary,
         reviewed_at = excluded.reviewed_at, updated_at = datetime('now')`,
       [
@@ -1489,6 +1495,7 @@ class Database {
         JSON.stringify(provenance.sources || []),
         JSON.stringify(provenance.claims || []),
         Number(provenance.containsSyntheticMedia === true),
+        typeof provenance.madeForKids === 'boolean' ? Number(provenance.madeForKids) : null,
         provenance.status || 'not_required',
         JSON.stringify(provenance.summary || {}),
         provenance.reviewedAt || null
@@ -1504,6 +1511,7 @@ class Database {
       sources: JSON.parse(row.sources || '[]'),
       claims: JSON.parse(row.claims || '[]'),
       containsSyntheticMedia: Boolean(row.contains_synthetic_media),
+      madeForKids: row.made_for_kids === null ? null : Boolean(row.made_for_kids),
       summary: JSON.parse(row.summary || '{}'),
       reviewedAt: row.reviewed_at
     } : null;

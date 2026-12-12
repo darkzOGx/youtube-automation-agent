@@ -27,7 +27,8 @@ class ProvenanceService {
     const provenance = this.build({
       sources: input.sources ?? existing.sources ?? [],
       claims: input.claims ?? existing.claims ?? [],
-      containsSyntheticMedia: input.containsSyntheticMedia ?? existing.containsSyntheticMedia ?? false
+      containsSyntheticMedia: input.containsSyntheticMedia ?? existing.containsSyntheticMedia ?? false,
+      madeForKids: input.madeForKids ?? existing.madeForKids
     });
     await this.db.saveContentProvenance(productionId, provenance);
     return this.db.getContentProvenance(productionId);
@@ -60,6 +61,7 @@ class ProvenanceService {
       sources,
       claims,
       containsSyntheticMedia: input.containsSyntheticMedia === true,
+      madeForKids: typeof input.madeForKids === 'boolean' ? input.madeForKids : null,
       status,
       reviewedAt: status === 'verified' ? new Date().toISOString() : null,
       summary: {
