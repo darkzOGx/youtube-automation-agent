@@ -45,6 +45,7 @@ class SystemTest {
       { name: 'Resumable Generation Checkpoints', test: () => this.testResumableGenerationCheckpoints() },
       { name: 'API Validation and Security', test: () => this.testAPIValidationAndSecurity() },
       { name: 'Publishing Safety', test: () => this.testPublishingSafety() },
+      { name: 'Production Deletion', test: () => this.testProductionDeletion() },
       { name: 'Multi-Provider Credential Validation', test: () => this.testCredentialValidation() },
       { name: 'AI Text Service Token Compatibility', test: () => this.testAITextServiceTokenParams() },
       { name: 'Placeholder Scheduling Guard', test: () => this.testPlaceholderSchedulingGuard() },
@@ -4482,6 +4483,46 @@ class SystemTest {
         const fs = require('fs').promises;
         await fs.rm(path.dirname(agent.demoAssetsDir), { recursive: true, force: true }).catch(() => {});
       }
+    }
+  }
+
+  async testProductionDeletion() {
+    const fs = require('fs').promises;
+    const os = require('os');
+    const path = require('path');
+    const { Database } = require('./database/db');
+    const { deleteProduction } = require('./utils/production-delete');
+
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-delete-'));
+    const db = new Database({ dbPath: path.join(directory, 'delete.db') });
+    try {
+      await db.initialize();
+      const dataDir = path.join(directory, 'data');
+      await fs.mkdir(path.join(dataDir, 'videos'), { recursive: true });
+      const own = path.join(dataDir, 'videos', 'doomed.mp4');
+      const kept = path.join(dataDir, 'videos', 'kept.mp4');
+      await fs.writeFile(own, 'x');
+      await fs.writeFile(kept, 'x');
+
+      const insert = (table, row) => db.executeQuery(
+        `INSERT INTO ${table} (${Object.keys(row).join(', ')}) VALUES (${Object.keys(row).map(() => '?').join(', ')})`,
+        Object.values(row)
+      );
+      for (const [id, video] of [['doomed', own], ['keeper', kept]]) {
+        await insert('productions', { id, status: 'needs_review', assets: JSON.stringify({ finalVideo: { path: video } }) });
+      }
+      await insert('publish_schedule', { id: 'slot', production_id: 'keeper', title: 'Keeper', publish_time: new Date().toISOString(), status: 'scheduled' });
+
+      const options = { dataDir, uploadsDir: path.join(directory, 'uploads'), baseDir: directory };
+      const status = async id => deleteProduction(db, id, options).then(() => 200, error => error.status || Promise.reject(error));
+      if (await status('keeper') !== 409) throw new Error('A scheduled production must not be deleted');
+      if (await status('doomed') !== 200) throw new Error('An unscheduled production should be deleted');
+      if (await status('doomed') !== 404) throw new Error('Deleting a missing production should return 404');
+      if (await fs.stat(own).catch(() => null)) throw new Error('The deleted production media should be removed');
+      await fs.stat(kept);
+    } finally {
+      await db.close?.();
+      await fs.rm(directory, { recursive: true, force: true }).catch(() => {});
     }
   }
 }

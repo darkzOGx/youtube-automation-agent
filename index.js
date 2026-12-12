@@ -40,6 +40,7 @@ const { DemoSeedService } = require('./utils/demo-seed-service');
 const { AIVideoGenerator } = require('./utils/ai-video-generator');
 const { formatPronunciationLexicon } = require('./utils/audio-mastering-service');
 const { SSEHub } = require('./utils/sse-hub');
+const { deleteProduction } = require('./utils/production-delete');
 const { ChannelWorkspaceManager } = require('./utils/channel-workspace-manager');
 const { createWorkspacesRouter } = require('./routes/workspaces-routes');
 const crypto = require('crypto');
@@ -1391,6 +1392,22 @@ class YouTubeAutomationAgent {
         return res.json({ success: true, result });
       } catch (error) {
         return res.status(error.status || 400).json({ success: false, error: error.message, code: error.code });
+      }
+    });
+
+    this.app.delete('/api/content/:productionId', protect, async (req, res) => {
+      try {
+        const workspaceId = this.currentWorkspaceId();
+        const entry = this.workspaces?.registry?.workspaces?.find(item => item.id === workspaceId);
+        const result = await deleteProduction(this.db, req.params.productionId, {
+          dataDir: entry ? this.workspaces.resolvePaths(entry).dataDir : this.dataRoot,
+          uploadsDir: path.join(__dirname, 'uploads'),
+          baseDir: __dirname,
+          activeJobIds: new Set(this.activeJobs.keys())
+        });
+        return res.json({ success: true, result });
+      } catch (error) {
+        return res.status(error.status || 500).json({ success: false, error: error.message });
       }
     });
 

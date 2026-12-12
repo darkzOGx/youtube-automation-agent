@@ -1505,6 +1505,7 @@ async function openContent(productionId) {
           </div>
         </div>
         <footer class="review-actions">
+          ${!item.schedule || ['cancelled', 'failed'].includes(item.schedule.status) ? `<button type="button" class="button danger" data-delete-content="${escapeHTML(item.id)}" ${demo ? 'disabled' : ''}>Delete video</button>` : ''}
           ${canReview ? `
             <button type="button" class="button danger" data-reject-content="${escapeHTML(item.id)}">Reject</button>
             <button type="button" class="button ghost" data-retry-content="${escapeHTML(item.id)}" ${demo ? 'disabled' : ''}>Regenerate</button>
@@ -2123,6 +2124,16 @@ document.addEventListener('click', async event => {
     try {
       await mutate(`/api/content/${encodeURIComponent(deleteSchedule.dataset.deleteSchedule)}/schedule`, 'DELETE', undefined, 'Schedule deleted; generated content was kept.');
       await openContent(deleteSchedule.dataset.deleteSchedule);
+    } catch (_error) { /* toast already shown */ }
+    return;
+  }
+
+  const remove = event.target.closest('[data-delete-content]');
+  if (remove) {
+    if (!confirm('Permanently delete this video and its files? This cannot be undone.')) return;
+    try {
+      await mutate(`/api/content/${encodeURIComponent(remove.dataset.deleteContent)}`, 'DELETE', undefined, 'Video deleted.');
+      $('#content-dialog').close();
     } catch (_error) { /* toast already shown */ }
     return;
   }
