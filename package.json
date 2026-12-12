@@ -28,6 +28,7 @@
     "lint": "eslint ."
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.20.0",
     "@google/genai": "^2.9.0",
     "axios": "^1.7.0",
     "chalk": "^4.1.2",

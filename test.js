@@ -47,6 +47,7 @@ class SystemTest {
       { name: 'Publishing Safety', test: () => this.testPublishingSafety() },
       { name: 'Multi-Provider Credential Validation', test: () => this.testCredentialValidation() },
       { name: 'AI Text Service Token Compatibility', test: () => this.testAITextServiceTokenParams() },
+      { name: 'Anthropic Text Provider', test: () => this.testAnthropicProvider() },
       { name: 'Placeholder Scheduling Guard', test: () => this.testPlaceholderSchedulingGuard() },
       { name: 'FFmpeg Resolution', test: () => this.testFFmpegResolution() },
       { name: 'Gemini Media Provider Selection', test: () => this.testGeminiMediaProvider() },
@@ -4481,6 +4482,34 @@ class SystemTest {
       if (agent.demoAssetsDir) {
         const fs = require('fs').promises;
         await fs.rm(path.dirname(agent.demoAssetsDir), { recursive: true, force: true }).catch(() => {});
+      }
+    }
+  }
+
+  async testAnthropicProvider() {
+    const { AITextService } = require('./utils/ai-text-service');
+    const saved = { AI_PROVIDER: process.env.AI_PROVIDER, ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY };
+    try {
+      delete process.env.AI_PROVIDER;
+      process.env.ANTHROPIC_API_KEY = 'test-key';
+      if (new AITextService({}).providerName === 'Anthropic') throw new Error('A key alone must not select Anthropic');
+
+      process.env.AI_PROVIDER = 'anthropic';
+      if (new AITextService({}).providerName !== 'Anthropic') throw new Error('AI_PROVIDER=anthropic should select Anthropic');
+
+      const service = new AITextService({ aiProvider: { provider: 'anthropic', apiKey: 'test-key' } });
+      let request;
+      let reply = { stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: 'OK' }] };
+      service.anthropic = { beta: { messages: { stream: sent => { request = sent; return { finalMessage: async () => reply }; } } } };
+      if (await service.generateText('Hi', { maxTokens: 100 }) !== 'OK') throw new Error('Only the text blocks should be returned');
+      if (request.max_tokens < 16000 || 'temperature' in request) throw new Error('Unexpected Anthropic request shape');
+
+      reply = { stop_reason: 'refusal', content: [] };
+      if (await service.generateText('Hi').then(() => true, () => false)) throw new Error('A refusal should throw');
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
       }
     }
   }

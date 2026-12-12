@@ -10,8 +10,7 @@ const {
   AITextService,
   PROVIDERS,
   GEMINI_MODELS,
-  GEMINI_DEFAULT_MODEL
-} = require('./utils/ai-text-service');
+  GEMINI_DEFAULT_MODEL, ANTHROPIC_MODELS, ANTHROPIC_DEFAULT_MODEL } = require('./utils/ai-text-service');
 const { Database } = require('./database/db');
 const { checkFFmpeg, ffmpegInstallHint } = require('./utils/ffmpeg');
 const { VideoProviderRegistry } = require('./utils/video-providers');
@@ -51,6 +50,22 @@ const AI_PROVIDER_GUIDE = {
       credentials.openai = { apiKey, model };
     },
     validationCreds: (apiKey, model) => ({ aiProvider: { provider: 'openai', apiKey, model } })
+  },
+  anthropic: {
+    label: 'Anthropic Claude — paid text models',
+    keyUrl: 'https://platform.claude.com/settings/keys',
+    keyHint: 'starts with "sk-ant-"',
+    instructions: [
+      'Sign in to the Claude Console and add credit',
+      'Create a key and copy it — it is shown only once'
+    ],
+    models: [...ANTHROPIC_MODELS],
+    defaultModel: ANTHROPIC_DEFAULT_MODEL,
+    covers: 'scripts only (add a Gemini or OpenAI key for images/voice)',
+    save(credentials, apiKey, model) {
+      credentials.aiProvider = { provider: 'anthropic', apiKey, model };
+    },
+    validationCreds: (apiKey, model) => ({ aiProvider: { provider: 'anthropic', apiKey, model } })
   },
   openrouter: {
     label: 'OpenRouter — one key, 400+ models (pay per use)',
@@ -400,7 +415,7 @@ class SetupWalkthrough {
 
   async validateAIKey(guide, apiKey, model) {
     // Temporarily clear provider env keys so the test hits exactly the pasted key
-    const envKeys = [...Object.values(PROVIDERS).map(p => p.envKey), 'GEMINI_API_KEY'];
+    const envKeys = [...Object.values(PROVIDERS).map(p => p.envKey), 'GEMINI_API_KEY', 'AI_PROVIDER'];
     const savedEnv = {};
     for (const key of envKeys) {
       savedEnv[key] = process.env[key];
