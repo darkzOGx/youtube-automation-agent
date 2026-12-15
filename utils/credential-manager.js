@@ -263,7 +263,7 @@ class CredentialManager {
   // Atlas Cloud Setup
   async setupAtlasCloudCredentials() {
     console.log(chalk.cyan('\nAtlas Cloud Setup'));
-    console.log(chalk.gray('Get your API key from: https://www.atlascloud.ai/console/api-keys'));
+    console.log(chalk.gray('Get your API key from: https://www.atlascloud.ai/console/api-keys?utm_source=github&utm_medium=link&utm_campaign=youtube-automation-agent'));
 
     const answers = await inquirer.prompt([
       {

@@ -70,7 +70,7 @@ const AI_PROVIDER_GUIDE = {
   },
   atlascloud: {
     label: 'Atlas Cloud — OpenAI-compatible multi-model API',
-    keyUrl: 'https://www.atlascloud.ai/console/api-keys',
+    keyUrl: 'https://www.atlascloud.ai/console/api-keys?utm_source=github&utm_medium=link&utm_campaign=youtube-automation-agent',
     keyHint: 'from the Atlas Cloud console',
     instructions: [
       'Sign in to Atlas Cloud',
