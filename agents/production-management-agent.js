@@ -2,7 +2,7 @@ const path = require('path');
 const fs = require('fs').promises;
 const { Logger } = require('../utils/logger');
 const { AIVideoGenerator } = require('../utils/ai-video-generator');
-const { SceneRepairService } = require('../utils/scene-repair-service');
+const { SceneRepairService, scriptScenes } = require('../utils/scene-repair-service');
 
 class ProductionManagementAgent {
   constructor(db, credentials, options = {}) {
@@ -671,28 +671,12 @@ class ProductionManagementAgent {
     return ready[0] || null;
   }
 
-  // Helper method to create visual prompts from script content
+  // One visual prompt per scene, in the exact order the scheduler plans them, so
+  // every scene has its own still instead of borrowing a neighboring scene's image.
   createVisualPromptsFromScript(script) {
-    const prompts = [];
-    
-    // Title prompt
-    prompts.push(`${script.title}, clear visual storytelling`);
-    
-    // Content-based prompts
-    if (script.mainContent && script.mainContent.sections) {
-      script.mainContent.sections.forEach(section => {
-        if (section.title) {
-          prompts.push(`${section.title}, relevant explanatory visual`);
-        }
-      });
-    }
-    
-    // Ensure we have at least 3 prompts
-    while (prompts.length < 3) {
-      prompts.push(`${script.title || 'Video topic'}, supporting explanatory visual`);
-    }
-    
-    return prompts.slice(0, 5); // Limit to 5 for cost control
+    return scriptScenes(script)
+      .map(scene => scene.prompt || scene.label)
+      .filter(Boolean);
   }
 
   // Fallback simulation methods

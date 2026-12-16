@@ -645,32 +645,51 @@ class AIVideoGenerator {
     this.lastVideoResult = null;
     try {
       if (this.mediaGeneration && options.productionId) {
+        const narrationSeconds = await this.resolveNarrationSeconds(script, audioPath);
         const generated = await this.mediaGeneration.generateClips({
           jobId: options.jobId || null,
           productionId: options.productionId,
           script,
           visualAssets,
-          outputDir: path.dirname(outputPath)
+          outputDir: path.dirname(outputPath),
+          narration: { durationSeconds: narrationSeconds }
         });
-        if (generated.clips.length) {
+        if (generated.clips.length || generated.plan) {
           const produced = await this.generateHybridVideo(
-            generated.clips,
+            generated,
             visualAssets,
             audioPath,
             outputPath,
-            options.estimatedDuration || this.calculateScriptDuration(script)
+            narrationSeconds,
+            options
           );
+          const clipFor = scene => generated.clips.find(clip => clip.index === scene.index) || {};
+          const planScenes = generated.plan ? generated.plan.scenes : generated.clips;
           this.lastVideoResult = {
             requestedProvider: generated.requestedProvider,
             actualProvider: generated.actualProvider,
             model: generated.model,
             mode: generated.settings.mode,
             generatedSeconds: generated.clips.reduce((total, clip) => total + clip.duration, 0),
+            budgetSeconds: generated.settings.maxGeneratedSeconds,
+            ledger: generated.ledger || null,
+            plan: generated.plan || null,
+            failures: generated.failures || [],
             tasks: generated.clips.map(clip => ({ scene: clip.index, taskId: clip.taskId, provider: clip.provider, model: clip.model })),
-            scenes: generated.clips.map(clip => ({
-              index: clip.index, label: clip.label, prompt: clip.prompt, duration: clip.duration,
-              path: clip.path, taskId: clip.taskId, provider: clip.provider, model: clip.model
-            }))
+            scenes: planScenes.map(scene => {
+              const clip = clipFor(scene);
+              return {
+                index: scene.index,
+                label: scene.label,
+                prompt: scene.prompt || scene.visualPrompt || '',
+                duration: scene.durationSeconds ?? scene.duration,
+                shots: scene.shots || null,
+                path: clip.path || null,
+                taskId: clip.taskId || null,
+                provider: clip.provider || null,
+                model: clip.model || null
+              };
+            })
           };
           return produced;
         }
@@ -771,16 +790,114 @@ class AIVideoGenerator {
     }
   }
 
-  async generateHybridVideo(clips, visualAssets, audioPath, outputPath, totalDuration, options = {}) {
+  async resolveNarrationSeconds(script, audioPath) {
+    try {
+      if (audioPath && await this.isUsableAudioFile(audioPath)) {
+        const duration = await this.getMediaDuration(audioPath);
+        if (Number.isFinite(duration) && duration > 0) return duration;
+      }
+    } catch (error) {
+      this.logger.warn(`Could not measure narration duration, using estimate: ${error.message}`);
+    }
+    return this.calculateScriptDuration(script);
+  }
+
+  isLocalImagePath(value) {
+    if (typeof value !== 'string') return false;
+    return new Set(['.png', '.jpg', '.jpeg', '.webp']).has(path.extname(value).toLowerCase());
+  }
+
+  async resolveVisualStyle(options = {}) {
+    if (options.visualStyle) return options.visualStyle;
+    try {
+      const profile = await this.db?.getChannelProfile?.() || {};
+      return profile.visual_style || 'ethereal';
+    } catch (_error) {
+      return 'ethereal';
+    }
+  }
+
+  // Each scene keeps its own still (never a positional image borrowed from another
+  // scene); generate one lazily only when the pre-generated assets do not cover it.
+  async resolveSceneImage(scene, visualAssets, style, cache) {
+    if (cache.has(scene.index)) return cache.get(scene.index);
+    let image = null;
+    const candidate = visualAssets[scene.index];
+    if (this.isLocalImagePath(candidate)) {
+      try { await fs.access(candidate); image = candidate; } catch (_error) { image = null; }
+    }
+    if (!image) {
+      try {
+        const assets = await this.generateVisualAssets(scene.prompt || scene.label || 'scene', style, 1);
+        image = (assets || []).find(asset => this.isLocalImagePath(asset)) || null;
+      } catch (error) {
+        this.logger.warn(`Could not generate a still for scene ${scene.index}: ${error.message}`);
+      }
+    }
+    if (!image) image = (await this.filterLocalImageAssets(visualAssets))[0] || null;
+    cache.set(scene.index, image);
+    return image;
+  }
+
+  splitStillDuration(duration, stillMax) {
+    const total = Math.max(0, Number(duration) || 0);
+    const max = Math.max(0.5, Number(stillMax) || 6);
+    if (total <= 0) return [];
+    if (total <= max) return [total];
+    const count = Math.ceil(total / max);
+    const each = total / count;
+    const pieces = [];
+    let remaining = total;
+    for (let i = 0; i < count && remaining > 0; i++) {
+      const value = i === count - 1 ? remaining : Math.min(each, remaining);
+      pieces.push(value);
+      remaining -= value;
+    }
+    return pieces;
+  }
+
+  async generateHybridVideo(generated, visualAssets, audioPath, outputPath, totalDuration, options = {}) {
     if (!(await checkFFmpeg())) throw new Error(ffmpegInstallHint());
     const validImages = await this.filterLocalImageAssets(visualAssets);
-    const segments = clips.map(clip => ({ type: 'video', path: clip.path, duration: clip.duration }));
-    const generatedDuration = segments.reduce((sum, item) => sum + item.duration, 0);
-    const remaining = Math.max(0, this.parseDurationSeconds(totalDuration) - generatedDuration);
-    if (remaining && validImages.length) {
-      const perImage = Math.max(2, remaining / validImages.length);
-      for (const imagePath of validImages) segments.push({ type: 'image', path: imagePath, duration: perImage });
+    const isPlan = Boolean(generated && !Array.isArray(generated) && generated.plan);
+    const clips = Array.isArray(generated) ? generated : (generated?.clips || []);
+    const motion = String(options.motionEffect || process.env.VIDEO_MOTION_EFFECT || 'kenburns').toLowerCase();
+    const stillMax = Number(generated?.settings?.maxStillSeconds) || 6;
+    const segments = [];
+
+    if (isPlan) {
+      const style = await this.resolveVisualStyle(options);
+      const imageCache = new Map();
+      const clipByScene = new Map(clips.map(clip => [clip.index, clip]));
+      for (const scene of generated.plan.scenes) {
+        const clip = clipByScene.get(scene.index);
+        const image = await this.resolveSceneImage(scene, visualAssets, style, imageCache);
+        for (const shot of scene.shots || []) {
+          const duration = Number(shot.durationSeconds) || 0;
+          if (duration <= 0) continue;
+          if (shot.kind === 'video' && clip && clip.path) {
+            segments.push({ type: 'video', path: clip.path, duration });
+          } else {
+            // A still shot, or a video shot that failed at generation time. Either
+            // way it is split into short stills so nothing freezes for long.
+            for (const piece of this.splitStillDuration(duration, stillMax)) {
+              if (!image) continue;
+              segments.push({ type: 'image', path: image, duration: piece, motion });
+            }
+          }
+        }
+      }
+    } else {
+      const clipSegments = clips.map(clip => ({ type: 'video', path: clip.path, duration: clip.duration }));
+      const generatedDuration = clipSegments.reduce((sum, item) => sum + item.duration, 0);
+      const remaining = Math.max(0, this.parseDurationSeconds(totalDuration) - generatedDuration);
+      segments.push(...clipSegments);
+      if (remaining && validImages.length) {
+        const perImage = Math.max(2, remaining / validImages.length);
+        for (const imagePath of validImages) segments.push({ type: 'image', path: imagePath, duration: perImage, motion });
+      }
     }
+
     if (!segments.length) throw new Error('No usable provider clips or still images were generated');
 
     const visualPath = outputPath.replace(/\.mp4$/i, '_hybrid_visual.mp4');
@@ -788,6 +905,20 @@ class AIVideoGenerator {
     await this.addAudioToVideo(visualPath, audioPath, outputPath, { ...options, loopVideo: true });
     await fs.unlink(visualPath).catch(() => {});
     return outputPath;
+  }
+
+  buildKenBurnsShotFilter(inputIndex, durationSeconds, variant = 0) {
+    const frames = Math.max(30, Math.round(Number(durationSeconds) * 30));
+    const mode = Math.abs(variant) % 3;
+    let zoompan;
+    if (mode === 1) {
+      zoompan = "zoompan=z='max(1.10-0.0006*on,1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=1920x1080:fps=30";
+    } else if (mode === 2) {
+      zoompan = `zoompan=z='1.06':x='(iw-iw/zoom)*(on/${frames})':y='ih/2-(ih/zoom/2)':d=1:s=1920x1080:fps=30`;
+    } else {
+      zoompan = "zoompan=z='min(1.0+0.0006*on,1.10)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=1920x1080:fps=30";
+    }
+    return `[${inputIndex}:v]scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,${zoompan},fps=30,format=yuv420p,trim=duration=${Number(durationSeconds).toFixed(2)},setpts=PTS-STARTPTS[v${inputIndex}]`;
   }
 
   async renderMediaTimeline(segments, outputPath) {
@@ -799,9 +930,15 @@ class AIVideoGenerator {
       // -stream_loop keeps FFmpeg decoding long after trim has what it needs.
       else args.push('-stream_loop', '-1', '-t', duration, '-i', segment.path);
     }
-    const filters = segments.map((segment, index) =>
-      `[${index}:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black,fps=30,format=yuv420p,trim=duration=${Number(segment.duration).toFixed(2)},setpts=PTS-STARTPTS[v${index}]`
-    );
+    const motionFor = index => String(segments[index]?.motion || process.env.VIDEO_MOTION_EFFECT || '').toLowerCase();
+    const filters = segments.map((segment, index) => {
+      const duration = Number(segment.duration).toFixed(2);
+      const motion = motionFor(index);
+      if (segment.type === 'image' && motion && motion !== 'static') {
+        return this.buildKenBurnsShotFilter(index, Number(segment.duration), index);
+      }
+      return `[${index}:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black,fps=30,format=yuv420p,trim=duration=${duration},setpts=PTS-STARTPTS[v${index}]`;
+    });
     filters.push(`${segments.map((_, index) => `[v${index}]`).join('')}concat=n=${segments.length}:v=1:a=0[vout]`);
     args.push('-filter_complex', filters.join(';'), '-map', '[vout]', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', outputPath);
     await runFFmpeg(args);
