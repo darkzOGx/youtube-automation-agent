@@ -6,31 +6,38 @@ const chalk = require('chalk');
 const { version } = require('../package.json');
 const { listRecipes } = require('../utils/channel-recipes');
 
+const toggle = { type: 'boolean' };
+const value = { type: 'string' };
+const optionsByCommand = {
+  create: { 'review-script': toggle, short: toggle, length: value, style: value, recipe: value, 'from-url': value, captions: value },
+  storyboard: { vertical: toggle, image: value, audio: value, output: value },
+  'export-pack': { zip: value }
+};
+
 function parseArgs(argv = []) {
-  const positional = [];
-  const flags = {};
-  for (let i = 0; i < argv.length; i++) {
-    const token = argv[i];
-    if (token.startsWith('--')) {
-      const equals = token.indexOf('=');
-      const rawKey = token.slice(2, equals < 0 ? undefined : equals);
-      const inlineVal = equals < 0 ? undefined : token.slice(equals + 1);
-      if (inlineVal !== undefined) {
-        flags[rawKey] = inlineVal;
-      } else if (!['help', 'version', 'short', 'vertical', 'review-script'].includes(rawKey) && argv[i + 1] && !argv[i + 1].startsWith('--')) {
-        flags[rawKey] = argv[++i];
-      } else {
-        flags[rawKey] = true;
-      }
-    } else if (token === '-h') {
-      flags.help = true;
-    } else if (token === '-v') {
-      flags.version = true;
-    } else {
-      positional.push(token);
-    }
+  // A misspelled review flag must never silently start a billable render.
+  const { positionals, values: flags } = require('node:util').parseArgs({
+    args: argv, allowPositionals: true,
+    options: Object.assign({ help: { ...toggle, short: 'h' }, version: { ...toggle, short: 'v' } }, ...Object.values(optionsByCommand))
+  });
+  const [command = 'start', ...args] = positionals;
+  for (const [key, flag] of Object.entries(flags)) {
+    if (key === 'version' || key === 'help') continue;
+    if (!Object.hasOwn(optionsByCommand[command] || {}, key)) throw new Error('--' + key + ' is not a ' + command + ' option.');
+    if (typeof flag === 'string' && !flag.trim()) throw new Error('Provide a value for --' + key + '.');
   }
-  return { command: positional[0] || 'start', args: positional.slice(1), flags };
+  return { command, args, flags };
+}
+
+async function checkDestination(file, option, extension) {
+  if (!file.toLowerCase().endsWith(extension)) throw new Error('Choose a ' + extension + ' file with --' + option + '.');
+  try {
+    await require('node:fs/promises').lstat(file);
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  throw new Error('Output already exists at ' + file + '. Choose a new file with --' + option + '.');
 }
 
 function printHelp() {
@@ -141,12 +148,12 @@ async function runStoryboard({ args, flags }) {
   const fs = require('node:fs/promises');
   const path = require('node:path');
   const { withStoryboard } = require('../utils/storyboard');
-  if (args.length > 1 || ['image', 'audio', 'output'].some(key => flags[key] === true)) {
+  if (args.length > 1) {
     throw new Error('Usage: storyboard [file.txt] [--vertical] [--image file] [--audio file] [--output file.mp4]');
   }
   const source = args[0] || path.join(__dirname, '..', 'assets', 'demo', 'storyboard.txt');
   const output = path.resolve(flags.output || path.join('data', 'videos', 'storyboard-' + Date.now() + '.mp4'));
-  if (!/\.mp4$/i.test(output)) throw new Error('Choose an .mp4 output file.');
+  await checkDestination(output, 'output', '.mp4');
   const text = await fs.readFile(source, 'utf8');
   const localFile = file => file ? path.resolve(file) : undefined;
   await withStoryboard({
@@ -217,7 +224,8 @@ async function main(argv = process.argv.slice(2)) {
     case 'export-pack':
     case 'receipt': {
       const productionId = parsed.args[0];
-      if (!productionId) throw new Error('Usage: ' + parsed.command + ' <productionId>');
+      if (!productionId || parsed.args.length !== 1) throw new Error('Usage: ' + parsed.command + ' <productionId>');
+      if (parsed.flags.zip) await checkDestination(parsed.flags.zip, 'zip', '.zip');
       const { Database } = require('../database/db');
       const db = new Database();
       try {
@@ -230,7 +238,6 @@ async function main(argv = process.argv.slice(2)) {
           const service = new ExportPackService(db);
           if (parsed.flags.zip) {
             const file = parsed.flags.zip;
-            if (typeof file !== 'string' || !/\.zip$/i.test(file)) throw new Error('Choose a new .zip file.');
             const fs = require('node:fs');
             const { prepareReviewArchive } = require('../utils/review-archive');
             const write = await prepareReviewArchive(service, productionId);

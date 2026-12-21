@@ -13,7 +13,7 @@ const { ThumbnailDesignerAgent } = require('../agents/thumbnail-designer-agent')
 const { ExportPackService } = require('../utils/export-pack-service');
 const { prepareReviewArchive } = require('../utils/review-archive');
 const { YouTubeAutomationAgent } = require('../index');
-const { parseArgs } = require('../bin/cli');
+const { parseArgs, main } = require('../bin/cli');
 const { parseStoryboard, withStoryboard } = require('../utils/storyboard');
 const { runFFmpeg, getMediaDuration } = require('../utils/ffmpeg');
 const { workspaceMedia } = require('../utils/workspace-media');
@@ -39,6 +39,24 @@ test('Creator input preserves URLs and editorial boundaries', () => {
   assert.deepEqual(parseStoryboard('A & B\r\nOne line\r\n  \r\nTwo'), [{ title: 'A & B', body: 'One line' }, { title: 'Two', body: '' }]);
   for (const invalid of ['', 'x'.repeat(81), 'Title\n' + 'x'.repeat(201), 'Slide\n\n'.repeat(11)]) {
     assert.throws(() => parseStoryboard(invalid), { status: 400 });
+  }
+});
+
+test('CLI rejects typos before production and existing outputs before reading the input', async t => {
+  for (const args of [
+    ['create', 'Intro', '--review-scrit'], ['create', '--review-script=true'],
+    ['create', 'Intro', '--vertical'], ['create', '--from-url='], ['create', '--length'],
+    ['storyboard', '--image'], ['storyboard', '--output='], ['export-pack', 'clip', '--zip']
+  ]) assert.throws(() => parseArgs(args), /--/);
+  assert.equal(parseArgs(['-h']).flags.help, true);
+  assert.equal(parseArgs(['--review-script', 'create', 'Intro']).flags['review-script'], true);
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-dest-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  for (const [command, flag, name] of [['storyboard', '--output', 'cut.mp4'], ['export-pack', '--zip', 'review.zip']]) {
+    const output = path.join(root, name);
+    await fs.writeFile(output, 'keep this');
+    await assert.rejects(main([command, 'missing', flag, output]), /Output already exists/);
+    assert.equal(await fs.readFile(output, 'utf8'), 'keep this');
   }
 });
 
