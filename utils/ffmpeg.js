@@ -24,6 +24,7 @@ function getFFmpegPath() {
 
   try {
     cachedPath = require('ffmpeg-static');
+    if (cachedPath && !fs.existsSync(cachedPath)) cachedPath = null;
   } catch (error) {
     cachedPath = null;
   }
@@ -41,8 +42,8 @@ async function checkFFmpeg() {
   }
 }
 
-async function runFFmpeg(args) {
-  return execFileAsync(getFFmpegPath(), args, { maxBuffer: 32 * 1024 * 1024 });
+async function runFFmpeg(args, { signal } = {}) {
+  return execFileAsync(getFFmpegPath(), args, { signal, maxBuffer: 32 * 1024 * 1024 });
 }
 
 function getFFprobePath() {

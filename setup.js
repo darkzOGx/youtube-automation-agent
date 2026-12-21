@@ -1,4 +1,4 @@
-require('dotenv').config();
+if (require.main === module) require('dotenv').config();
 
 const { CredentialManager } = require('./utils/credential-manager');
 const { Database } = require('./database/db');

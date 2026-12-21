@@ -119,6 +119,37 @@ function extractMarkdownPoints(markdown = '') {
   };
 }
 
+// Keep only evidence fields. Approval, source IDs and review status always
+// originate in the Evidence desk, never in an imported brief.
+function briefSources(context) {
+  const { sourceUrl, sourceTitle, sourceSummary, sourceKeyPoints = [], researchSources = [] } = context;
+  if (!Array.isArray(researchSources) || researchSources.length > 30) throw new Error('Supply up to 30 research sources.');
+  if (!Array.isArray(sourceKeyPoints) || sourceKeyPoints.length > 10 ||
+      sourceKeyPoints.some(point => typeof point !== 'string' || point.length > 300)) {
+    throw new Error('Supply up to 10 source points of 300 characters each.');
+  }
+  const sources = new Map();
+  function add(source) {
+    if (typeof source?.url !== 'string' || source.url.length > 2048) throw new Error('Each research source needs a public URL.');
+    const url = assertSafePublicUrl(source.url);
+    if (url.username || url.password) throw new Error('Remove credentials from the source URL.');
+    sources.set(url.href, {
+      url: url.href,
+      title: String(source.title || url.hostname).slice(0, 300),
+      publisher: String(source.publisher || url.hostname).slice(0, 200),
+      sourceType: ['article', 'video', 'dataset', 'official', 'asset'].includes(source.sourceType) ? source.sourceType : 'other',
+      notes: String(source.notes || '').slice(0, 1000)
+    });
+  }
+  for (const source of researchSources) add(source);
+  if (sourceUrl) {
+    const url = assertSafePublicUrl(sourceUrl);
+    add({ url: url.href, title: sourceTitle, notes: sourceSummary,
+      sourceType: url.hostname === 'github.com' ? 'official' : 'article' });
+  }
+  return [...sources.values()];
+}
+
 class SourceIngestService {
   constructor(options = {}) {
     this.fetchImpl = options.fetchImpl || globalThis.fetch;
@@ -331,6 +362,7 @@ class SourceIngestService {
 
 module.exports = {
   SourceIngestService,
+  briefSources,
   assertSafePublicUrl,
   stripHtmlToStructuredText,
   extractMarkdownPoints

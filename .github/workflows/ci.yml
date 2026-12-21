@@ -11,6 +11,9 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [22, 24]
 
     steps:
       - name: Checkout
@@ -19,7 +22,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: ${{ matrix.node }}
           cache: npm
 
       - name: Install dependencies
@@ -30,3 +33,19 @@ jobs:
 
       - name: Test
         run: npm test
+
+      - name: Render the README sample
+        run: npm run sample
+
+      - name: Test the dashboard in Chromium
+        if: matrix.node == 24
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:dashboard
+
+      - name: Verify production image without network access at runtime
+        if: matrix.node == 24
+        run: |
+          docker build --tag youtube-agent:ci .
+          docker run --rm --network none youtube-agent:ci node -e "require('./index')"
+          docker run --rm --network none youtube-agent:ci npm run sample

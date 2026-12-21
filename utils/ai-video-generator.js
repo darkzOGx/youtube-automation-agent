@@ -1,3 +1,4 @@
+const { randomUUID } = require('node:crypto');
 const OpenAI = require('openai');
 const Replicate = require('replicate');
 const fs = require('fs').promises;
@@ -10,6 +11,8 @@ const { Logger } = require('./logger');
 const { runFFmpeg, getMediaDuration, checkFFmpeg, ffmpegInstallHint } = require('./ffmpeg');
 const { MediaGenerationService } = require('./media-generation-service');
 const { StockBRollService } = require('./stock-broll-service');
+const { drawSlide, drawSlides, renderSlidesToVideo } = require('./slide-renderer');
+const { timedScriptScenes } = require('./scene-repair-service');
 const { buildBurnFilter } = require('./kinetic-captions-service');
 const {
   isLoudnormEnabled,
@@ -76,30 +79,29 @@ class AIVideoGenerator {
     this.logger = new Logger('AIVideoGenerator');
     const resolvedCredentials = credentials?.credentials || credentials || {};
     this.db = options.db || null;
+    this.dataRoot = options.dataRoot || path.join(__dirname, '..', 'data');
     this.getMediaDuration = options.getMediaDuration || getMediaDuration;
     this.lastVideoResult = null;
     this.lastNarrationResult = null;
     
+    const env = credentials?.allowEnvFallback === false ? {} : process.env;
+    this.localTtsKey = resolvedCredentials.localTts?.apiKey || env.LOCAL_TTS_API_KEY;
     // Initialize AI services with graceful fallback
-    const openaiKey = resolvedCredentials.openai?.apiKey || process.env.OPENAI_API_KEY;
-    const replicateKey = resolvedCredentials.replicate?.apiKey || process.env.REPLICATE_API_TOKEN || process.env.REPLICATE_API_KEY;
+    const openaiKey = resolvedCredentials.openai?.apiKey || env.OPENAI_API_KEY;
+    const replicateKey = resolvedCredentials.replicate?.apiKey || env.REPLICATE_API_TOKEN || env.REPLICATE_API_KEY;
     
     if (openaiKey) {
       this.openai = new OpenAI({ apiKey: openaiKey });
       this.logger.info('OpenAI service initialized');
-    } else {
-      this.logger.warn('OpenAI API key not found - AI features will be simulated');
     }
     
     if (replicateKey) {
       this.replicate = new Replicate({ auth: replicateKey });
       this.logger.info('Replicate service initialized');
-    } else {
-      this.logger.warn('Replicate API key not found - advanced video generation unavailable');
     }
 
-    // Gemini media generation (images + native TTS) — free-tier alternative to OpenAI
-    const geminiKey = resolvedCredentials.gemini?.apiKey || process.env.GEMINI_API_KEY;
+    // Gemini media generation (images + native TTS)
+    const geminiKey = resolvedCredentials.gemini?.apiKey || env.GEMINI_API_KEY;
     if (geminiKey) {
       try {
         const { GoogleGenAI } = require('@google/genai');
@@ -111,23 +113,23 @@ class AIVideoGenerator {
     }
     
     // ElevenLabs configuration
-    this.elevenLabsApiKey = resolvedCredentials.elevenLabs?.apiKey || process.env.ELEVENLABS_API_KEY;
-    this.elevenLabsVoiceId = resolvedCredentials.elevenLabs?.voiceId || process.env.ELEVENLABS_VOICE_ID;
-    this.elevenLabsModel = process.env.ELEVENLABS_TTS_MODEL || 'eleven_v4';
+    this.elevenLabsApiKey = resolvedCredentials.elevenLabs?.apiKey || env.ELEVENLABS_API_KEY;
+    this.elevenLabsVoiceId = resolvedCredentials.elevenLabs?.voiceId || env.ELEVENLABS_VOICE_ID;
+    this.elevenLabsModel = env.ELEVENLABS_TTS_MODEL || 'eleven_v4';
 
     // Local / zero-key TTS configuration (Kokoro / OpenedAI Speech / Edge-TTS / Piper)
-    this.localTtsUrl = resolvedCredentials.localTts?.baseURL || process.env.KOKORO_TTS_URL || process.env.LOCAL_TTS_URL || null;
-    this.localTtsVoice = resolvedCredentials.localTts?.voice || process.env.LOCAL_TTS_VOICE || process.env.KOKORO_TTS_VOICE || 'af_heart';
-    this.localTtsModel = resolvedCredentials.localTts?.model || process.env.LOCAL_TTS_MODEL || 'kokoro';
-    this.edgeTtsVoice = resolvedCredentials.edgeTts?.voice || process.env.EDGE_TTS_VOICE || null;
-    this.piperModelPath = resolvedCredentials.piper?.modelPath || process.env.PIPER_MODEL_PATH || null;
+    this.localTtsUrl = resolvedCredentials.localTts?.baseURL || env.KOKORO_TTS_URL || env.LOCAL_TTS_URL || null;
+    this.localTtsVoice = resolvedCredentials.localTts?.voice || env.LOCAL_TTS_VOICE || env.KOKORO_TTS_VOICE || 'af_heart';
+    this.localTtsModel = resolvedCredentials.localTts?.model || env.LOCAL_TTS_MODEL || 'kokoro';
+    this.edgeTtsVoice = resolvedCredentials.edgeTts?.voice || env.EDGE_TTS_VOICE || null;
+    this.piperModelPath = resolvedCredentials.piper?.modelPath || env.PIPER_MODEL_PATH || null;
 
     // Free stock B-roll (Pexels / Pixabay) and background music defaults
-    this.stockBRoll = options.stockBRoll || new StockBRollService(resolvedCredentials, { logger: this.logger });
+    this.stockBRoll = options.stockBRoll || new StockBRollService(credentials, { logger: this.logger, cacheDir: path.join(this.dataRoot, 'stock-cache') });
     this.lastStockAssets = [];
 
     this.mediaGeneration = options.mediaGeneration || (this.db
-      ? new MediaGenerationService(this.db, resolvedCredentials, { logger: this.logger })
+      ? new MediaGenerationService(this.db, credentials, { logger: this.logger })
       : null);
   }
 
@@ -336,7 +338,7 @@ class AIVideoGenerator {
       },
       headers: {
         'Content-Type': 'application/json',
-        ...(process.env.LOCAL_TTS_API_KEY ? { Authorization: `Bearer ${process.env.LOCAL_TTS_API_KEY}` } : {})
+        ...(this.localTtsKey ? { Authorization: `Bearer ${this.localTtsKey}` } : {})
       },
       responseType: 'arraybuffer',
       timeout: 120000
@@ -486,14 +488,14 @@ class AIVideoGenerator {
             return stockPhotos.map(item => item.localPath);
           }
         }
-        return await this.simulateVisualAssets(prompt, style, count);
+        return [];
       }
 
       const enhancedPrompt = this.enhanceVisualPrompt(prompt, style);
       const localPaths = [];
 
       for (let i = 0; i < count; i++) {
-        const imagePath = path.join(__dirname, '..', 'data', 'assets', `visual_${Date.now()}_${i}.png`);
+        const imagePath = path.join(this.dataRoot, 'assets', `visual_${Date.now()}_${i}.png`);
         await this.generateImage(enhancedPrompt, imagePath);
         localPaths.push(imagePath);
       }
@@ -502,7 +504,7 @@ class AIVideoGenerator {
       return localPaths;
     } catch (error) {
       this.logger.error('Visual asset generation failed:', error);
-      return await this.simulateVisualAssets(prompt, style, count);
+      return [];
     }
   }
 
@@ -643,6 +645,7 @@ class AIVideoGenerator {
   async generateVideo(script, visualAssets, audioPath, outputPath, options = {}) {
     this.logger.info('Generating video from assets...');
     this.lastVideoResult = null;
+    this.slidePaths = null;
     try {
       if (this.mediaGeneration && options.productionId) {
         const generated = await this.mediaGeneration.generateClips({
@@ -739,6 +742,7 @@ class AIVideoGenerator {
         actualProvider: 'slideshow',
         model: 'local-ffmpeg',
         mode: 'slideshow',
+        slidePaths: this.slidePaths,
         motionEffect: effectiveMotion,
         generatedSeconds: 0,
         tasks: [],
@@ -752,10 +756,10 @@ class AIVideoGenerator {
       const reason = error && error.message ? error.message : String(error);
       this.logger.error(`Video provider generation failed; using the local slideshow: ${reason}`, error);
       try {
-        const produced = await this.generateSlideshowVideo(script, visualAssets, audioPath, outputPath);
+        const produced = await this.generateSlideshowVideo(script, visualAssets, audioPath, outputPath, options);
         this.lastVideoResult = {
           requestedProvider: this.lastVideoResult?.requestedProvider || 'configured-provider',
-          actualProvider: 'slideshow', model: 'local-ffmpeg', mode: 'fallback', generatedSeconds: 0,
+          actualProvider: 'slideshow', model: 'local-ffmpeg', mode: 'fallback', slidePaths: this.slidePaths, generatedSeconds: 0,
           fallbackReason: reason, tasks: [], scenes: []
         };
         return produced;
@@ -791,7 +795,7 @@ class AIVideoGenerator {
   }
 
   async renderMediaTimeline(segments, outputPath) {
-    const args = ['-y'];
+    const args = ['-y', '-filter_complex_threads', '2'];
     for (const segment of segments) {
       const duration = Number(segment.duration).toFixed(2);
       if (segment.type === 'image') args.push('-loop', '1', '-t', duration, '-framerate', '30', '-i', segment.path);
@@ -803,7 +807,7 @@ class AIVideoGenerator {
       `[${index}:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black,fps=30,format=yuv420p,trim=duration=${Number(segment.duration).toFixed(2)},setpts=PTS-STARTPTS[v${index}]`
     );
     filters.push(`${segments.map((_, index) => `[v${index}]`).join('')}concat=n=${segments.length}:v=1:a=0[vout]`);
-    args.push('-filter_complex', filters.join(';'), '-map', '[vout]', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', outputPath);
+    args.push('-filter_complex', filters.join(';'), '-map', '[vout]', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', outputPath);
     await runFFmpeg(args);
     return outputPath;
   }
@@ -814,8 +818,8 @@ class AIVideoGenerator {
     for (const asset of visualAssets) {
       if (typeof asset !== 'string' || !imageExtensions.has(path.extname(asset).toLowerCase())) continue;
       try {
-        await fs.access(asset);
-        images.push(asset);
+        const meta = await sharp(asset, { failOn: 'error' }).metadata();
+        if (['jpeg', 'png', 'webp'].includes(meta.format)) images.push(asset);
       } catch (_error) { /* ignore missing assets */ }
     }
     return images;
@@ -860,54 +864,66 @@ class AIVideoGenerator {
       throw new Error(ffmpegInstallHint());
     }
 
-    const { chromium } = require('playwright');
-    const browser = await chromium.launch();
-    const slidesDir = path.join(path.dirname(outputPath), 'slides');
-
+    const duration = options.measuredSeconds ? options.measuredSeconds + 0.5 : await this.resolveSlideshowDuration(script, audioPath);
+    // Keep the mux safety margin at the end, where -shortest trims it.
+    const scenes = timedScriptScenes(script, options.measuredSeconds || duration);
+    const weights = scenes.map(scene => scene.duration);
+    weights[weights.length - 1] += Math.max(0, duration - weights.reduce((sum, weight) => sum + weight, 0));
+    const images = await this.filterLocalImageAssets(visualAssets);
+    const cards = this.createSlideCards(script, scenes, images);
+    const dir = await fs.mkdtemp(path.join(path.dirname(outputPath), 'slides-'));
+    const videoPath = path.join(dir, 'visual.mp4');
+    let keepStills = false;
     try {
-      const page = await browser.newPage();
-      await page.setViewportSize({ width: 1920, height: 1080 });
-
-      // Create HTML for slideshow (only real image files can be embedded)
-      const imageAssets = await this.filterImageAssets(visualAssets);
-      await page.setContent(this.createSlideshowHTML(script, imageAssets));
-
-      // Freeze CSS transitions/animations so each still is captured fully rendered
-      await page.addStyleTag({ content: '* { transition: none !important; animation: none !important; }' });
-      await page.waitForTimeout(1000); // Wait for assets to load
-
-      // Capture ONE still per slide instead of screenshotting at 30fps —
-      // FFmpeg turns the stills into a Ken Burns motion video with crossfades.
-      const slideCount = await page.evaluate(() => document.querySelectorAll('.slide').length);
-      await fs.mkdir(slidesDir, { recursive: true });
-
-      const stills = [];
-      for (let i = 0; i < slideCount; i++) {
-        await page.evaluate((index) => {
-          document.querySelectorAll('.slide').forEach((slide, s) => {
-            slide.classList.toggle('active', s === index);
-          });
-        }, i);
-
-        const stillPath = path.join(slidesDir, `slide_${String(i).padStart(3, '0')}.png`);
-        await page.screenshot({ path: stillPath });
-        stills.push(stillPath);
-      }
-
-      const videoPath = outputPath.replace('.mp4', '_visual.mp4');
-      const duration = await this.resolveSlideshowDuration(script, audioPath);
-      await this.renderSlidesToVideo(stills, duration, videoPath, {
-        motionEffect: options.motionEffect || process.env.VIDEO_MOTION_EFFECT || 'kenburns'
+      const stills = await drawSlides(cards, dir);
+      await renderSlidesToVideo(stills, duration, videoPath, {
+        motionEffect: options.motionEffect, weights
       });
-
-      // Add audio (plus optional auto-ducked background music & burned captions)
       await this.addAudioToVideo(videoPath, audioPath, outputPath, options);
-
+      if (options.productionId) {
+        this.slidePaths = stills;
+        keepStills = true;
+      }
       return outputPath;
     } finally {
-      await browser.close().catch(() => {});
-      await this.cleanupDirectory(slidesDir);
+      if (keepStills) await fs.rm(videoPath, { force: true });
+      else await fs.rm(dir, { recursive: true, force: true });
     }
+  }
+
+  async renderSceneSlide(production, scene, count) {
+    const images = await this.filterLocalImageAssets(production.assets?.video?.visualAssets);
+    // Timeline moves change the printed progress marker, not the scene's subject.
+    const original = production.assets?.sceneManifest?.originalOrder?.indexOf(scene.id);
+    const image = images[(original >= 0 ? original : scene.position) % Math.max(1, images.length)];
+    const [card] = this.createSlideCards(production.script || {}, [scene], image ? [image] : []);
+    const dir = path.join(this.dataRoot, 'assets', 'scenes');
+    await fs.mkdir(dir, { recursive: true });
+    const file = path.join(dir, randomUUID() + '.png');
+    await drawSlide(card, scene.position, count, file);
+    return {
+      assetType: 'image', assetOrigin: 'generated', assetPath: file, provider: 'slideshow',
+      model: 'local-slide', externalTaskId: null, containsSyntheticMedia: Boolean(scene.containsSyntheticMedia),
+      rightsConfirmed: true
+    };
+  }
+
+  createSlideCards(script, scenes, images) {
+    const brief = (text, limit) => {
+      const cleaned = String(text || '').replace(/\s+/g, ' ').trim();
+      if (cleaned.length <= limit) return cleaned;
+      const start = cleaned.slice(0, limit);
+      const sentence = start.match(/^.*[.!?](?=\s)/);
+      return sentence ? sentence[0] : start.replace(/\s+\S*$/, '') + '…';
+    };
+    return scenes.map(({ label, scriptText }, index) => {
+      const title = label === 'Hook' ? script.title || label : label === 'Call to action' ? 'Up next' : label;
+      return {
+        title: brief(title, 110),
+        body: title === scriptText ? '' : brief(scriptText, 165),
+        image: images.length ? images[index % images.length] : null
+      };
+    });
   }
 
   async resolveSlideshowDuration(script, audioPath) {
@@ -919,347 +935,8 @@ class AIVideoGenerator {
     }
   }
 
-  buildKenBurnsFilter(inputIndex, frames, width, height, variant = 0) {
-    const safeFrames = Math.max(30, Math.round(frames));
-    const mode = variant % 3;
-    let zoompan;
-    if (mode === 0) {
-      zoompan = `zoompan=z='min(zoom+0.0006,1.10)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${safeFrames}:s=${width}x${height}:fps=30`;
-    } else if (mode === 1) {
-      zoompan = `zoompan=z='if(lte(on,1),1.10,max(1.0,zoom-0.0006))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${safeFrames}:s=${width}x${height}:fps=30`;
-    } else {
-      zoompan = `zoompan=z='1.06':x='(iw-iw/zoom)*(on/${safeFrames})':y='ih/2-(ih/zoom/2)':d=${safeFrames}:s=${width}x${height}:fps=30`;
-    }
-    return `[${inputIndex}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},${zoompan},setpts=PTS-STARTPTS,setsar=1,format=yuv420p[s${inputIndex}]`;
-  }
-
-  async renderSlidesToVideo(stills, totalDuration, videoPath, options = {}) {
-    if (stills.length === 0) {
-      throw new Error('No slides to render');
-    }
-
-    const fade = 0.5;
-    const overlapDuration = fade * Math.max(0, stills.length - 1);
-    const perSlide = Math.max(2, (totalDuration + overlapDuration) / stills.length);
-    const motionEffect = String(options.motionEffect || process.env.VIDEO_MOTION_EFFECT || 'kenburns').toLowerCase();
-    const useKenBurns = motionEffect !== 'static';
-
-    let width = 1920;
-    let height = 1080;
-    try {
-      const meta = await sharp(stills[0]).metadata();
-      if (meta.width && meta.height) {
-        width = meta.width % 2 === 0 ? meta.width : meta.width - 1;
-        height = meta.height % 2 === 0 ? meta.height : meta.height - 1;
-      }
-    } catch (_error) { /* keep 1920x1080 default */ }
-
-    const args = ['-y'];
-    const filters = [];
-
-    if (useKenBurns) {
-      const frames = Math.max(30, Math.round(perSlide * 30));
-      for (let i = 0; i < stills.length; i++) {
-        args.push('-i', stills[i]);
-        filters.push(this.buildKenBurnsFilter(i, frames, width, height, i));
-      }
-      if (stills.length === 1) {
-        args.push(
-          '-filter_complex', filters.join(';'),
-          '-map', '[s0]',
-          '-c:v', 'libx264',
-          '-preset', 'veryfast',
-          '-r', '30',
-          videoPath
-        );
-        await runFFmpeg(args);
-        return videoPath;
-      }
-      let prev = '[s0]';
-      const transitions = ['fade', 'smoothleft', 'dissolve', 'smoothright'];
-      for (let i = 1; i < stills.length; i++) {
-        const out = `[v${i}]`;
-        const offset = (i * (perSlide - fade)).toFixed(2);
-        const transition = transitions[(i - 1) % transitions.length];
-        filters.push(`${prev}[s${i}]xfade=transition=${transition}:duration=${fade}:offset=${offset}${out}`);
-        prev = out;
-      }
-      filters.push(`${prev}format=yuv420p[vfinal]`);
-      args.push(
-        '-filter_complex', filters.join(';'),
-        '-map', '[vfinal]',
-        '-c:v', 'libx264',
-        '-preset', 'veryfast',
-        '-r', '30',
-        videoPath
-      );
-      await runFFmpeg(args);
-      return videoPath;
-    }
-
-    for (const still of stills) {
-      args.push('-loop', '1', '-t', perSlide.toFixed(2), '-framerate', '30', '-i', still);
-    }
-
-    if (stills.length === 1) {
-      args.push('-vf', 'format=yuv420p', '-c:v', 'libx264', videoPath);
-      await runFFmpeg(args);
-      return videoPath;
-    }
-
-    // Chain crossfades: transition k starts fade seconds before slide k ends
-    let prev = '[0:v]';
-    for (let i = 1; i < stills.length; i++) {
-      const out = `[v${i}]`;
-      const offset = (i * (perSlide - fade)).toFixed(2);
-      filters.push(`${prev}[${i}:v]xfade=transition=fade:duration=${fade}:offset=${offset}${out}`);
-      prev = out;
-    }
-    filters.push(`${prev}format=yuv420p[vfinal]`);
-
-    args.push(
-      '-filter_complex', filters.join(';'),
-      '-map', '[vfinal]',
-      '-c:v', 'libx264',
-      '-r', '30',
-      videoPath
-    );
-
-    await runFFmpeg(args);
-    return videoPath;
-  }
-
-  async filterImageAssets(visualAssets = []) {
-    const imageExtensions = new Set(['.png', '.jpg', '.jpeg', '.webp']);
-    const mimeTypes = {
-      jpeg: 'image/jpeg',
-      png: 'image/png',
-      webp: 'image/webp'
-    };
-    const images = [];
-
-    for (const asset of visualAssets) {
-      if (typeof asset !== 'string' || !imageExtensions.has(path.extname(asset).toLowerCase())) {
-        continue;
-      }
-
-      try {
-        const imageBuffer = await fs.readFile(asset);
-        const metadata = await sharp(imageBuffer, { failOn: 'error' }).metadata();
-        const mimeType = mimeTypes[metadata.format];
-        if (mimeType && metadata.width && metadata.height) {
-          images.push(`data:${mimeType};base64,${imageBuffer.toString('base64')}`);
-        }
-      } catch (_error) {
-        // Skip missing or invalid image files
-      }
-    }
-
-    return images;
-  }
-
-  createSlideshowHTML(script, visualAssets) {
-    return `
-<!DOCTYPE html>
-<html>
-<head>
-    <style>
-        body {
-            margin: 0;
-            padding: 0;
-            width: 1920px;
-            height: 1080px;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            font-family: 'Arial', sans-serif;
-            overflow: hidden;
-        }
-        
-        .slide {
-            position: absolute;
-            width: 100%;
-            height: 100%;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            opacity: 0;
-            transition: opacity 2s ease-in-out;
-        }
-        
-        .slide.active {
-            opacity: 1;
-        }
-        
-        .content {
-            position: relative;
-            z-index: 2;
-            text-align: center;
-            color: white;
-            max-width: 80%;
-        }
-        
-        h1 {
-            font-size: 72px;
-            margin-bottom: 30px;
-            text-shadow: 2px 2px 4px rgba(0,0,0,0.5);
-        }
-        
-        h2 {
-            font-size: 48px;
-            margin-bottom: 20px;
-            text-shadow: 2px 2px 4px rgba(0,0,0,0.5);
-        }
-        
-        p {
-            font-size: 36px;
-            line-height: 1.4;
-            text-shadow: 1px 1px 2px rgba(0,0,0,0.5);
-        }
-        
-        .background-image {
-            position: absolute;
-            top: 0;
-            left: 0;
-            width: 100%;
-            height: 100%;
-            object-fit: cover;
-            z-index: 0;
-        }
-
-        /* Darkens the image just enough to keep the slide text readable */
-        .scrim {
-            position: absolute;
-            top: 0;
-            left: 0;
-            width: 100%;
-            height: 100%;
-            background: linear-gradient(180deg, rgba(0,0,0,0.15) 0%, rgba(0,0,0,0.6) 100%);
-            z-index: 1;
-        }
-
-        .particles {
-            position: absolute;
-            top: 0;
-            left: 0;
-            width: 100%;
-            height: 100%;
-            overflow: hidden;
-            z-index: -1;
-        }
-        
-        .particle {
-            position: absolute;
-            background: rgba(255,255,255,0.8);
-            border-radius: 50%;
-            animation: float 6s ease-in-out infinite;
-        }
-        
-        @keyframes float {
-            0%, 100% { transform: translateY(0px); }
-            50% { transform: translateY(-20px); }
-        }
-    </style>
-</head>
-<body>
-    <div class="particles"></div>
-    
-    <!-- Title Slide -->
-    <div class="slide active">
-        ${visualAssets[0] ? `<img class="background-image" src="${visualAssets[0]}" /><div class="scrim"></div>` : ''}
-        <div class="content">
-            <h1>${script.title}</h1>
-        </div>
-    </div>
-
-    ${this.generateContentSlides(script, visualAssets).join('')}
-
-    <!-- Subscribe Slide -->
-    <div class="slide">
-        <div class="content">
-            <h2>Thanks for watching</h2>
-            <p>Subscribe for more videos like this</p>
-        </div>
-    </div>
-    
-    <script>
-        // Create floating particles
-        function createParticles() {
-            const container = document.querySelector('.particles');
-            for (let i = 0; i < 20; i++) {
-                const particle = document.createElement('div');
-                particle.className = 'particle';
-                particle.style.left = Math.random() * 100 + '%';
-                particle.style.top = Math.random() * 100 + '%';
-                particle.style.width = (Math.random() * 4 + 2) + 'px';
-                particle.style.height = particle.style.width;
-                particle.style.animationDelay = Math.random() * 6 + 's';
-                container.appendChild(particle);
-            }
-        }
-        
-        let currentSlide = 0;
-        const slides = document.querySelectorAll('.slide');
-        
-        function advanceAnimation() {
-            slides[currentSlide].classList.remove('active');
-            currentSlide = (currentSlide + 1) % slides.length;
-            slides[currentSlide].classList.add('active');
-        }
-        
-        window.advanceAnimation = advanceAnimation;
-        createParticles();
-    </script>
-</body>
-</html>`;
-  }
-
-  generateContentSlides(script, visualAssets) {
-    const slides = [];
-    
-    if (script.mainContent && script.mainContent.sections) {
-      script.mainContent.sections.forEach((section, index) => {
-        const assetIndex = Math.min(index + 1, visualAssets.length - 1);
-        
-        slides.push(`
-        <div class="slide">
-            ${visualAssets[assetIndex] ? `<img class="background-image" src="${visualAssets[assetIndex]}" /><div class="scrim"></div>` : ''}
-            <div class="content">
-                <h2>${section.title}</h2>
-                ${this.formatSectionContent(section)}
-            </div>
-        </div>`);
-      });
-    }
-    
-    return slides;
-  }
-
-  formatSectionContent(section) {
-    if (section.items && Array.isArray(section.items)) {
-      return section.items.slice(0, 3).map(item => 
-        `<p>${item.number}. ${item.title}</p>`
-      ).join('');
-    }
-    
-    if (section.steps && Array.isArray(section.steps)) {
-      return section.steps.slice(0, 3).map(step => 
-        `<p>${step.title}</p>`
-      ).join('');
-    }
-    
-    // Script writers store spoken lines as an array of strings
-    if (Array.isArray(section.content)) {
-      return section.content
-        .filter(line => typeof line === 'string' && line.trim())
-        .slice(0, 3)
-        .map(line => `<p>${line.slice(0, 120)}${line.length > 120 ? '...' : ''}</p>`)
-        .join('');
-    }
-
-    if (typeof section.content === 'string') {
-      return `<p>${section.content.slice(0, 200)}${section.content.length > 200 ? '...' : ''}</p>`;
-    }
-
-    return '';
+  renderSlidesToVideo(...args) {
+    return renderSlidesToVideo(...args);
   }
 
   calculateScriptDuration(script) {
@@ -1410,28 +1087,17 @@ class AIVideoGenerator {
     });
   }
 
-  async cleanupDirectory(dirPath) {
-    try {
-      const files = await fs.readdir(dirPath);
-      for (const file of files) {
-        await fs.unlink(path.join(dirPath, file));
-      }
-      await fs.rmdir(dirPath);
-    } catch (error) {
-      this.logger.warn('Cleanup failed:', error.message);
-    }
-  }
-
   async generateThumbnail(script, style = "ethereal") {
     this.logger.info('Generating custom thumbnail...');
 
+    await fs.mkdir(path.join(this.dataRoot, 'assets'), { recursive: true });
     try {
       if (!this.openai && !this.gemini) {
-        return await this.simulateThumbnailGeneration(script, style);
+        return null;
       }
 
       const prompt = `YouTube thumbnail for "${script.title}", ${style} style, eye-catching, high contrast text, professional design, clickable, engaging`;
-      const thumbnailPath = path.join(__dirname, '..', 'uploads', 'thumbnails', `thumbnail_${Date.now()}.png`);
+      const thumbnailPath = path.join(this.dataRoot, 'assets', `thumbnail_${Date.now()}.png`);
 
       await this.generateImage(prompt, thumbnailPath);
       const metadata = await sharp(thumbnailPath).metadata();
@@ -1443,7 +1109,7 @@ class AIVideoGenerator {
       };
     } catch (error) {
       this.logger.error('Thumbnail generation failed:', error);
-      return await this.simulateThumbnailGeneration(script, style);
+      return null;
     }
   }
 
@@ -1466,26 +1132,6 @@ class AIVideoGenerator {
     return infoPath;
   }
 
-  async simulateVisualAssets(prompt, style, count) {
-    this.logger.info(`Simulating ${count} visual assets...`);
-    
-    const paths = [];
-    for (let i = 0; i < count; i++) {
-      const assetPath = path.join(__dirname, '..', 'data', 'assets', `visual_sim_${Date.now()}_${i}.info`);
-      
-      await fs.writeFile(assetPath, JSON.stringify({
-        message: 'AI visual asset would be generated here',
-        prompt: prompt,
-        style: style,
-        timestamp: new Date().toISOString()
-      }, null, 2));
-      
-      paths.push(assetPath);
-    }
-    
-    return paths;
-  }
-
   async simulateVideoGeneration(script, visualAssets, audioPath, outputPath) {
     this.logger.info('Simulating video generation...');
     
@@ -1499,27 +1145,6 @@ class AIVideoGenerator {
     }, null, 2));
     
     return infoPath;
-  }
-
-  async simulateThumbnailGeneration(script, style) {
-    this.logger.info('Simulating thumbnail generation...');
-    
-    const thumbnailPath = path.join(__dirname, '..', 'uploads', 'thumbnails', `thumbnail_sim_${Date.now()}.info`);
-    await fs.mkdir(path.dirname(thumbnailPath), { recursive: true });
-    
-    await fs.writeFile(thumbnailPath, JSON.stringify({
-      message: 'AI thumbnail would be generated here',
-      title: script.title,
-      style: style,
-      timestamp: new Date().toISOString()
-    }, null, 2));
-    
-    return {
-      path: thumbnailPath,
-      dimensions: { width: 1792, height: 1024 },
-      fileSize: 1024,
-      simulated: true
-    };
   }
 }
 

@@ -119,7 +119,7 @@ class SystemTest {
   }
 
   async testDatabase() {
-    const db = new Database();
+    const db = new Database({ dbPath: ':memory:' });
     await db.initialize();
     
     // Test basic operations
@@ -136,7 +136,7 @@ class SystemTest {
   }
 
   async testProductionPersistence() {
-    const db = new Database();
+    const db = new Database({ dbPath: ':memory:' });
     await db.initialize();
 
     const production = {
@@ -174,7 +174,7 @@ class SystemTest {
   }
 
   async testAutomationEventsTable() {
-    const db = new Database();
+    const db = new Database({ dbPath: ':memory:' });
     await db.initialize();
 
     await db.executeQuery(
@@ -199,7 +199,7 @@ class SystemTest {
   async testActivationMetrics() {
     const fs = require('fs').promises;
     const { ActivationMetrics } = require('./utils/activation-metrics');
-    const db = new Database();
+    const db = new Database({ dbPath: ':memory:' });
     await db.initialize();
     const id = `activation_test_${Date.now()}`;
     const videoPath = path.join(__dirname, 'temp', `${id}.mp4`);
@@ -260,7 +260,7 @@ class SystemTest {
     const { AnonymousTelemetry } = require('./utils/anonymous-telemetry');
     const savedEnabled = process.env.ANONYMOUS_TELEMETRY_ENABLED;
     const savedEndpoint = process.env.ANONYMOUS_TELEMETRY_ENDPOINT;
-    const db = new Database();
+    const db = new Database({ dbPath: ':memory:' });
     await db.initialize();
     try {
       delete process.env.ANONYMOUS_TELEMETRY_ENABLED;
@@ -284,7 +284,7 @@ class SystemTest {
   async testOperatorWorkflowAPI() {
     const { YouTubeAutomationAgent } = require('./index');
     const { OperatorService } = require('./utils/operator-service');
-    const db = new Database();
+    const db = new Database({ dbPath: ':memory:' });
     await db.initialize();
     let server;
     let job;
@@ -378,7 +378,7 @@ class SystemTest {
   async testAutonomousChannelOperator() {
     const { ContentStrategyAgent } = require('./agents/content-strategy-agent');
     const { AutonomousChannelOperator } = require('./utils/autonomous-channel-operator');
-    const db = new Database();
+    const db = new Database({ dbPath: ':memory:' });
     await db.initialize();
     const previousStrategy = await db.getChannelStrategy();
     let run;
@@ -510,8 +510,7 @@ class SystemTest {
     const { ChannelLearningEngine } = require('./utils/channel-learning-engine');
     const { ContentStrategyAgent } = require('./agents/content-strategy-agent');
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-learning-'));
-    const db = new Database();
-    db.dbPath = path.join(directory, 'learning.db');
+    const db = new Database({ dbPath: path.join(directory, 'learning.db') });
     await db.initialize();
 
     try {
@@ -621,8 +620,7 @@ class SystemTest {
     const os = require('os');
     const { GrowthExperimentService } = require('./utils/growth-experiment-service');
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-experiments-'));
-    const db = new Database();
-    db.dbPath = path.join(directory, 'experiments.db');
+    const db = new Database({ dbPath: path.join(directory, 'experiments.db') });
     await db.initialize();
     const productionId = 'experiment-production';
     const thumbnails = await Promise.all(['control', 'variant-a', 'variant-b'].map(async name => {
@@ -758,8 +756,7 @@ class SystemTest {
     const { AnalyticsOptimizationAgent } = require('./agents/analytics-optimization-agent');
     const { YouTubeAutomationAgent } = require('./index');
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-outcomes-'));
-    const db = new Database();
-    db.dbPath = path.join(directory, 'outcomes.db');
+    const db = new Database({ dbPath: path.join(directory, 'outcomes.db') });
     await db.initialize();
 
     try {
@@ -840,8 +837,7 @@ class SystemTest {
     const { ChannelLearningEngine } = require('./utils/channel-learning-engine');
     const { AnalyticsOptimizationAgent } = require('./agents/analytics-optimization-agent');
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-retention-'));
-    const db = new Database();
-    db.dbPath = path.join(directory, 'retention.db');
+    const db = new Database({ dbPath: path.join(directory, 'retention.db') });
     await db.initialize();
 
     try {
@@ -1030,8 +1026,7 @@ class SystemTest {
     }
 
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-readiness-db-'));
-    const persistenceDb = new Database();
-    persistenceDb.dbPath = path.join(directory, 'readiness.db');
+    const persistenceDb = new Database({ dbPath: path.join(directory, 'readiness.db') });
     try {
       await persistenceDb.initialize();
       await persistenceDb.saveReadinessRun(passed);
@@ -1056,8 +1051,7 @@ class SystemTest {
       GoogleOmniProvider, KlingProvider, WanProvider
     } = require('./utils/video-providers');
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-media-provider-'));
-    const db = new Database();
-    db.dbPath = path.join(directory, 'media.db');
+    const db = new Database({ dbPath: path.join(directory, 'media.db') });
     await db.initialize();
     const job = await db.createGenerationJob({ topic: 'Provider durability test' });
     const source = path.join(directory, 'source.mp4');
@@ -1197,8 +1191,7 @@ class SystemTest {
     const { SceneRepairService, buildInitialSceneManifest } = require('./utils/scene-repair-service');
     const { OperatorService } = require('./utils/operator-service');
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-scene-repair-'));
-    const db = new Database();
-    db.dbPath = path.join(directory, 'scenes.db');
+    const db = new Database({ dbPath: path.join(directory, 'scenes.db') });
     await db.initialize();
 
     try {
@@ -1389,8 +1382,7 @@ class SystemTest {
     const { SceneRepairService } = require('./utils/scene-repair-service');
     const { OperatorService } = require('./utils/operator-service');
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-narration-'));
-    const db = new Database();
-    db.dbPath = path.join(directory, 'narration.db');
+    const db = new Database({ dbPath: path.join(directory, 'narration.db') });
     await db.initialize();
 
     try {
@@ -1521,8 +1513,7 @@ class SystemTest {
     const { PublishingSchedulingAgent } = require('./agents/publishing-scheduling-agent');
     const { ChannelLearningEngine } = require('./utils/channel-learning-engine');
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-shorts-'));
-    const db = new Database();
-    db.dbPath = path.join(directory, 'shorts.db');
+    const db = new Database({ dbPath: path.join(directory, 'shorts.db') });
     await db.initialize();
 
     try {
@@ -1632,8 +1623,7 @@ class SystemTest {
     const { OperatorService } = require('./utils/operator-service');
     const { PublishingSchedulingAgent } = require('./agents/publishing-scheduling-agent');
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-provenance-'));
-    const db = new Database();
-    db.dbPath = path.join(directory, 'provenance.db');
+    const db = new Database({ dbPath: path.join(directory, 'provenance.db') });
     await db.initialize();
     const productionId = 'prod-provenance-test';
     const videoPath = path.join(directory, 'video.mp4');
@@ -1766,8 +1756,7 @@ class SystemTest {
     const { DarkzSEOAdapter } = require('./utils/discoverability-adapters/darkzseo');
     const { OperatorService } = require('./utils/operator-service');
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-discoverability-'));
-    const db = new Database();
-    db.dbPath = path.join(directory, 'discoverability.db');
+    const db = new Database({ dbPath: path.join(directory, 'discoverability.db') });
     await db.initialize();
     const productionId = 'prod-discoverability-test';
     const fakeAdapter = {
@@ -1927,7 +1916,8 @@ class SystemTest {
 
     // Discussion #73: the slideshow must not print another channel's branding or
     // placeholder copy, and must show generated images instead of washing them out.
-    const html = new AIVideoGenerator({}).createSlideshowHTML({
+    const { scriptScenes } = require('./utils/scene-repair-service');
+    const slideScript = {
       title: 'Slideshow copy test',
       mainContent: {
         sections: [
@@ -1935,22 +1925,20 @@ class SystemTest {
           { title: 'Empty chapter', content: [] }
         ]
       }
-    }, ['data:image/png;base64,AAAA', 'data:image/png;base64,BBBB']);
-    if (/Ethereal Dreamscript|New content daily|coming soon/i.test(html)) {
+    };
+    const cards = new AIVideoGenerator({}).createSlideCards(slideScript, scriptScenes(slideScript), ['a.png', 'b.png']);
+    if (/Ethereal Dreamscript|New content daily|coming soon/i.test(JSON.stringify(cards))) {
       throw new Error('The slideshow still renders hard-coded channel text or placeholder copy');
     }
-    if (!html.includes('Spoken line one.')) {
-      throw new Error('Array section content was not rendered on its chapter slide');
-    }
-    if (/\.background-image\s*\{[^}]*opacity:\s*0?\.\d/.test(html)) {
-      throw new Error('Generated slideshow images are still washed out behind the gradient');
+    if (cards[1].body !== 'Spoken line one. Spoken line two.' || cards[1].image !== 'b.png') {
+      throw new Error('Chapter image or spoken lines were dropped');
     }
 
     // Discussion #31: a simulated AI thumbnail must not replace the designer's real
     // image, and a placeholder that remains must not pass the thumbnail check.
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-thumb-'));
     const createdFiles = [];
-    const db = new Database();
+    const db = new Database({ dbPath: ':memory:' });
     await db.initialize();
     try {
       const designerPath = path.join(dir, 'designer.jpg');
@@ -1990,7 +1978,7 @@ class SystemTest {
 
     // Discussion #74: sharp 0.33's wasm32 build crashes with @emnapi/runtime >= 1.4
     // (Termux and other platforms without a native binary).
-    const [major, minor] = require('sharp/package.json').version.split('.').map(Number);
+    const [major, minor] = require('sharp').versions.sharp.split('.').map(Number);
     if (major === 0 && minor < 34) {
       throw new Error(`sharp ${major}.${minor} cannot load its wasm32 build with current @emnapi/runtime`);
     }
@@ -2285,8 +2273,7 @@ class SystemTest {
     const { YouTubeAutomationAgent } = require('./index');
     const { GenerationRecoveryService } = require('./utils/generation-recovery-service');
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-recovery-'));
-    const db = new Database();
-    db.dbPath = path.join(directory, 'recovery.db');
+    const db = new Database({ dbPath: path.join(directory, 'recovery.db') });
     await db.initialize();
 
     const thumbnailPath = path.join(directory, 'thumbnail.jpg');
@@ -3064,34 +3051,12 @@ class SystemTest {
         throw new Error('Human-readable production durations are not converted to timeline seconds');
       }
 
-      const embeddedAssets = await generator.filterImageAssets(stills);
-      if (embeddedAssets.length !== stills.length || embeddedAssets.some(asset => !asset.startsWith('data:image/png;base64,'))) {
-        throw new Error('Slideshow image assets were not embedded as browser-safe image data');
-      }
-      const { chromium } = require('playwright');
-      let browser = null;
-      try {
-        browser = await chromium.launch();
-      } catch (error) {
-        if (!/Executable doesn't exist|playwright install/i.test(error.message)) throw error;
-        this.logger.warn('Chromium is not installed — verified browser-safe image embedding without the live browser assertion');
-      }
-      if (browser) {
-        try {
-          const page = await browser.newPage();
-          await page.setContent(generator.createSlideshowHTML({ title: 'Image loading test' }, embeddedAssets));
-          const imageState = await page.$$eval('.background-image', images => images.map(image => ({
-            complete: image.complete,
-            width: image.naturalWidth,
-            height: image.naturalHeight
-          })));
-          if (!imageState.length || imageState.some(image => !image.complete || !image.width || !image.height)) {
-            throw new Error('Embedded slideshow images did not load in Chromium');
-          }
-        } finally {
-          await browser.close();
-        }
-      }
+      const { drawSlides } = require('./utils/slide-renderer');
+      const valid = await generator.filterLocalImageAssets([...stills, path.join(dir, 'missing.jpg')]);
+      if (valid.length !== stills.length) throw new Error('Slideshow image filtering failed');
+      const [frame] = await drawSlides([{ title: 'A < B & C', image: valid[0] }], dir, { width: 640, height: 360 });
+      const pixel = await sharp(frame).extract({ left: 630, top: 10, width: 1, height: 1 }).raw().toBuffer();
+      if (pixel[2] < 135 || pixel[0] > 15) throw new Error('Slideshow lost or washed out the source image');
 
       const videoPath = path.join(dir, 'out.mp4');
       await generator.renderSlidesToVideo(stills, 6, videoPath);
@@ -3385,7 +3350,7 @@ class SystemTest {
   }
 
   async testReplyDraftStore() {
-    const db = new Database();
+    const db = new Database({ dbPath: ':memory:' });
     await db.initialize();
     const commentId = `rc_test_${Date.now()}`;
     const videoId = `vid_reply_${Date.now()}`;
@@ -3425,7 +3390,7 @@ class SystemTest {
   }
 
   async testEngagementInsightStore() {
-    const db = new Database();
+    const db = new Database({ dbPath: ':memory:' });
     await db.initialize();
     const videoId = `vid_insight_${Date.now()}`;
     try {
@@ -3457,7 +3422,7 @@ class SystemTest {
   }
 
   async testAudienceCommentStore() {
-    const db = new Database();
+    const db = new Database({ dbPath: ':memory:' });
     await db.initialize();
     const commentId = `ac_test_${Date.now()}`;
     const videoId = `vid_test_${Date.now()}`;
@@ -3532,7 +3497,7 @@ class SystemTest {
   }
 
   async testAudienceCommentSync() {
-    const db = new Database();
+    const db = new Database({ dbPath: ':memory:' });
     await db.initialize();
     const videoId = `vid_sync_${Date.now()}`;
     const iso = offsetMinutes => new Date(Date.now() - offsetMinutes * 60000).toISOString();
@@ -3604,7 +3569,7 @@ class SystemTest {
   }
 
   async testAudienceCommentAnalysis() {
-    const db = new Database();
+    const db = new Database({ dbPath: ':memory:' });
     await db.initialize();
     const videoId = `vid_analysis_${Date.now()}`;
     const seed = async (suffix, text, likeCount = 0) => db.upsertAudienceComment({
@@ -3683,7 +3648,7 @@ class SystemTest {
   }
 
   async testAudienceIdeaMining() {
-    const db = new Database();
+    const db = new Database({ dbPath: ':memory:' });
     await db.initialize();
     const videoId = `vid_mining_${Date.now()}`;
     try {
@@ -3727,7 +3692,7 @@ class SystemTest {
   }
 
   async testReplyDrafting() {
-    const db = new Database();
+    const db = new Database({ dbPath: ':memory:' });
     await db.initialize();
     const videoId = `vid_draft_${Date.now()}`;
     const seed = (suffix, text, flags, extra = {}) => db.upsertAudienceComment({
@@ -3783,7 +3748,7 @@ class SystemTest {
   }
 
   async testReplyApprovalAndPosting() {
-    const db = new Database();
+    const db = new Database({ dbPath: ':memory:' });
     await db.initialize();
     const videoId = `vid_post_${Date.now()}`;
     const commentId = `${videoId}_target`;
@@ -4204,6 +4169,18 @@ class SystemTest {
       const resList = await server.handleMessage({ jsonrpc: '2.0', id: 4, method: 'resources/list', params: {} });
       if (!resList.result.resources.some(r => r.uri === 'yaa://recipes')) {
         throw new Error('MCP resources/list missing yaa://recipes');
+      }
+
+      const idea = await server.callTool('create_content_idea', { topic: 'Build a bridge' });
+      const calendar = await server.callTool('get_content_calendar', { days: 7 });
+      if (!calendar.ideas.some(item => item.id === idea.id)) throw new Error('MCP calendar lost the new idea');
+      await db.createGenerationJob({ topic: 'Build a bridge', source: 'manual' });
+      const status = await server.callTool('get_pipeline_status');
+      const overview = await server.readResource('yaa://pipeline/overview');
+      if (status.jobs.length !== 1 || JSON.parse(overview.text).jobs[0].topic !== 'Build a bridge' ||
+          'checkpoints' in status.jobs[0]) throw new Error('MCP pipeline summary missing or overexposed');
+      for (const name of ['list_opportunities', 'check_retention', 'generate_strategy']) {
+        await server.callTool(name, {});
       }
 
       // Verify backwards-compatible shim exists

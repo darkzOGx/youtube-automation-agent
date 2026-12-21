@@ -2,6 +2,9 @@
 
 Detailed walkthroughs of each part of YouTube Automation Agent. For installation and configuration, start with the [README](../README.md).
 
+- [Local storyboards](#local-storyboards)
+- [Review a script before production](#review-a-script-before-production)
+- [Review ZIP](#review-zip)
 - [Finding and reviewing a video](#finding-and-reviewing-a-video)
 - [Multi-Channel Command Center](#multi-channel-command-center)
 - [Production readiness](#production-readiness)
@@ -25,6 +28,39 @@ Detailed walkthroughs of each part of YouTube Automation Agent. For installation
 - [MCP server and demo](#mcp-server--interactive-demo-sandbox)
 - [Automation schedule](#automation-schedule)
 - [Activation measurement and privacy](#activation-measurement-and-privacy)
+
+## Local storyboards
+
+Choose **Create video → Local storyboard** on the dashboard. You can also run `npm run sample` to render the bundled [bridge storyboard](../assets/demo/storyboard.txt). The MP4 is silent, with a landscape or vertical frame and crossfades. Storyboards bypass the production queue, database and publishing workflow.
+
+Each blank line separates slides. Use up to ten slides and 3,000 characters in total. Put a heading of up to 80 characters on the first line of each slide. Following lines become a single paragraph of up to 200 characters.
+
+For local files, run the CLI from the checkout.
+
+```bash
+node bin/cli.js storyboard shots.txt --image photo.jpg --audio voice.wav --vertical --output draft.mp4
+```
+
+All flags are optional. The default frame is 1280 × 720. `--vertical` switches to 720 × 1280. A custom text file uses an abstract background unless you supply a photo. An audio track sets the duration, with one second per slide as the minimum and 30 minutes as the maximum. Longer slides receive more time. The CLI prints the output path and refuses to replace an existing file.
+
+## Review a script before production
+
+Enable **Pause for script review before generating media** in **Create video → AI production**, or pass `--review-script` to `node bin/cli.js create`. Planning and writing can make text requests. The job then waits without holding a rendering slot. It survives a restart.
+
+In **Overview → Review script**, check the title, hook and spoken sections. The word count estimates speaking time at 140 words per minute. **Approve script & render** saves the current edit and starts the thumbnail, SEO and media stages. Closing the dialog discards unsaved edits. To abandon the job, choose **Cancel** on Overview.
+
+Reviewing the script leaves imported sources pending and preserves linked claims for the Evidence tab. The finished video requires a separate review even if automatic scheduling is enabled. A failed script request stops before media production. Fix the text provider and resume the job from the script stage.
+
+## Review ZIP
+
+Save metadata edits and rebuild any changed scenes, then choose **Review studio → Distribution → Download review ZIP**. Or run `node bin/cli.js export-pack <productionId> --zip review.zip` in the default workspace. A review copy can be shared before approval. Downloading it leaves publishing and the review status unchanged.
+
+- `video.mp4` is required. Placeholder output is rejected.
+- The selected thumbnail, `captions.srt` and rendered Shorts with their available captions travel alongside the video.
+- `youtube.txt` contains the saved title, description and tags. `distribution.md` has platform copy. `manifest.json` lists the media, missing optional files and review status.
+- `chapters.txt` appears when the scene timeline supports [YouTube’s chapter format](https://support.google.com/youtube/answer/9884579?hl=en). It starts at 00:00, requires at least three chapters and leaves at least ten seconds in each one. Check the times against playback before copying them into the description. Suggestions never overwrite saved copy.
+
+The first cut estimates scene and subtitle boundaries from word counts across the measured narration. These are editing aids. Check speech timing, facts and rights before release.
 
 ## Finding and reviewing a video
 
@@ -66,13 +102,15 @@ Autonomous Operator runs preserve their research and editorial plan, so **Resume
 
 ## AI video generation
 
-Local slideshow rendering is the default, so upgrading does not start paid video requests. The slideshow is rendered in headless Chromium (install it once with `npx playwright install chromium`) and assembled with FFmpeg. Generated images fill each slide; slides without an image use a gradient background.
+Sharp renders the slides locally and FFmpeg assembles the MP4. Slides can use generated images, stock photos or abstract backgrounds. The renderer needs no browser. Cloud image requests can still incur charges when keys are configured.
 
 For generated clips, choose a provider in **Channel setup** and set the paid-seconds cap. Review the [provider guide](providers.md#video) before opting into a paid readiness probe.
 
 Long-form productions use hybrid assembly: the agent generates bounded provider clips for the hook and important sections, fills the remaining timeline locally, mixes the existing narration, and keeps the generated caption file alongside the production. As soon as a provider returns its task ID, the agent persists it before polling, so interrupted jobs can resume that known task instead of submitting it again. If a provider fails, the production falls back to the local slideshow.
 
 ## Scene Repair Studio and narration
+
+If voice synthesis fails without an image provider, the studio keeps a real local slide for each scene. Correcting the label or narration refreshes the text on generated slides. Regenerate missing voice tracks, then rebuild the video. Replacing an asset with your own image or video preserves that upload when the narration changes.
 
 Every production keeps a durable scene manifest with its narration, visual prompt, timing, provider/task identity, asset origin, rights state, evidence links, and revision history. Open **Scenes** inside Review Studio to edit a scene, change its order, lock a scene that already works, upload a licensed replacement asset, or regenerate only that scene.
 
@@ -166,7 +204,7 @@ Each language package preserves proper nouns, factual claims, scene timing, synt
 
 ## Kinetic Captions, Stock B-Roll, Motion & Auto-Ducked Music
 
-- **Captions.** Long-form productions include a separate `.srt` file. Render Shorts with `kinetic-pop`, `karaoke-bold`, `clean-bottom` or `classic-srt`. Animated styles use `.ass` for burn-in and keep an SRT file alongside the Short.
+- **Captions.** Long-form videos use a separate SRT. Shorts inherit the production’s caption style, with `kinetic-pop`, `karaoke-bold`, `clean-bottom` and `classic-srt` available. Choose **No captions** (`none`) to skip subtitle files and burn-in on the source video and new Shorts. The choice survives a scene rebuild. Localization creates its own translated captions.
 - **Ken Burns motion & transitions:** Local slideshow assembly applies smooth FFmpeg `zoompan` Ken Burns motion and varied `xfade` transitions (`VIDEO_MOTION_EFFECT=kenburns`, or `static` for fixed crossfades).
 - **Stock B-roll.** Set `PEXELS_API_KEY` or `PIXABAY_API_KEY` to fetch and cache clips and photos. Check source licenses and add supporting records to **Evidence** before confirming rights.
 - **Auto-ducked music bed & `-14 LUFS` broadcast mastering:** Set `BGM_TRACK_PATH` (or configure it in **Channel setup**) to loop royalty-free background music mixed under narration with FFmpeg `sidechaincompress` ducking, mastered to `-14 LUFS` (`loudnorm=I=-14:TP=-1.5:LRA=11`) across long-form videos, Shorts, and dubbed MP4s.
@@ -175,7 +213,7 @@ Each language package preserves proper nouns, factual claims, scene timing, synt
 ## Viral Channel Recipes & URL / GitHub Repo Ingest
 
 - **Channel recipes.** Choose `faceless-history`, `ai-tech-digest`, `storytime-shorts`, `github-repo-explainer` or `quiz-did-you-know`. Review the suggested topic, format, length, captions and motion before starting. Run `node bin/cli.js recipes` to list the presets.
-- **URL import.** In **Create video**, paste a public GitHub repository, release note, article or blog post into **Source URL** and select **Import**. Check the suggested topic before generating. Add and verify the source in **Evidence**. After generation, use **Shorts** to propose vertical clips.
+- **URL import.** In **Create video**, paste a public GitHub repository, release note, article or blog post into **Source URL** and select **Import**. Check the suggested topic before generating. The imported summary and key points inform the script. Check the pending source and any linked claims in **Evidence**. After generation, use **Shorts** to propose vertical clips.
 
 ## YouTube Feed Simulator, Run Receipts & Export Packs
 
@@ -185,7 +223,7 @@ Each language package preserves proper nouns, factual claims, scene timing, synt
 
 ## MCP Server & Interactive Demo Sandbox
 
-- **MCP server.** Run `npm run mcp` or use the [client configuration](../README.md#mcp-server). The server works with the default workspace. It can list recipes, read a URL, create an idea, prepare a brief, check opportunities and retention, propose Shorts, and build export packs and receipts. Use the dashboard for pipeline and calendar views, video generation and publishing.
+- **MCP server.** Run `npm run mcp` or use the [client configuration](../README.md#mcp-server). The server works with the default workspace. It can list recipes, read a URL, create an idea, prepare a brief, check opportunities and retention, propose Shorts, and build export packs and receipts. Use `get_pipeline_status` and `get_content_calendar` for summaries. Use the dashboard for full details, generation and publishing.
 - **Interactive demo.** Run `npm run demo` for an isolated dashboard with temporary SQLite data, [AI-generated artwork](../assets/demo/artwork/README.md) and publishing disabled.
 
 ## Automation schedule

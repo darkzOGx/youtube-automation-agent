@@ -2,6 +2,7 @@ const fs = require('fs').promises;
 const path = require('path');
 
 const CAPTION_STYLES = {
+  none: { id: 'none', name: 'No captions', description: 'Skip subtitle files and burn-in.', format: 'none' },
   'kinetic-pop': {
     id: 'kinetic-pop',
     name: 'Kinetic Pop (Shorts)',
@@ -188,7 +189,7 @@ function buildSRT(scenes, totalDuration, options = {}) {
 
   return chunks.map((chunk, index) => {
     const text = chunk.words.map(item => item.word).join(' ');
-    const end = Math.max(chunk.start + 0.4, chunk.end);
+    const end = Math.min(chunks[index + 1]?.start ?? (totalDuration || chunk.end), chunk.end);
     return `${index + 1}\n${srtTimestamp(chunk.start)} --> ${srtTimestamp(end)}\n${text}\n`;
   }).join('\n');
 }
@@ -280,6 +281,7 @@ function buildBurnFilter(captionsPath, styleId = 'kinetic-pop') {
 
 async function writeCaptionArtifacts(scenes, totalDuration, basePathWithoutExt, options = {}) {
   const style = getCaptionStyle(options.styleId || 'kinetic-pop');
+  if (style.id === 'none') return { styleId: 'none', srtPath: null, assPath: null, burnPath: null, burnFilter: null };
   await fs.mkdir(path.dirname(basePathWithoutExt), { recursive: true });
 
   const srtPath = `${basePathWithoutExt}.srt`;

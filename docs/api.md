@@ -2,6 +2,51 @@
 
 The dashboard server exposes an HTTP API on the same port, `http://localhost:3456` by default. It listens on `127.0.0.1` unless you set `HOST`. Non-loopback mutating requests require `API_KEY` in `.env` (sent in the `x-api-key` header). Scope any route to a specific channel workspace by sending `x-workspace-id: <workspaceId>` (or `?workspace=<workspaceId>` on media/SSE GET routes); unknown workspace IDs fail closed with `404`.
 
+## Render a local storyboard
+
+`POST /api/storyboard` returns a silent MP4 as an attachment. This also works in demo and setup modes. Send JSON with `text`, optional `format` (`landscape` or `vertical`) and optional `backdrop` (`abstract`, `bridge`, `concorde`, `ocean` or `subway`). The server accepts one storyboard render at a time and returns `429` while busy. Only the [CLI](features.md#local-storyboards) accepts local image and audio paths.
+
+```bash
+curl --fail-with-body http://localhost:3456/api/storyboard \
+  -H "Content-Type: application/json" \
+  -H "x-api-key: $API_KEY" \
+  -d '{"text":"Start wide\nShow the skyline.\n\nMove closer\nFollow the cable.","format":"vertical","backdrop":"bridge"}' \
+  --output storyboard.mp4
+```
+
+## Review before rendering
+
+1. Send `POST /generate` with `{"topic":"How to film a bridge","reviewScript":true,"captionStyle":"none"}`. The response is `202` with the job in `result`. Omit `captionStyle` to use the current default.
+2. Read `GET /api/jobs/:jobId` until `status` is `awaiting_script` or the job fails. Use `details.reviewId` and the `artifact` from the `script` entry in `checkpoints`. Each script has its own section count.
+3. Send the revised copy to `POST /api/jobs/:jobId/approve-script`. Use the example below for a one-section script. Include one section for each original section in order. Use empty strings for optional spoken parts you want to remove.
+
+```json
+{
+  "reviewId": "replace-with-details.reviewId",
+  "title": "How to film a bridge",
+  "hook": "Can you tell the story in three shots?",
+  "introduction": "",
+  "sections": [
+    { "title": "The wide shot", "content": "Frame the bridge between the hills." }
+  ],
+  "conclusion": "Play the three shots together.",
+  "cta": ""
+}
+```
+
+Approval returns `202` and resumes the same job. Incomplete input returns `400`. Stale approvals and attempts to resume a waiting script via `/resume` return `409`. Use `POST /api/jobs/:jobId/cancel` to abandon it. Approval can incur media costs. Sources and claims are preserved, and approval for publication is separate.
+
+For imported material, pass `strategyContext` with `sourceUrl`, `sourceTitle`, `sourceSummary` and `sourceKeyPoints` (up to ten strings of 300 characters each). The job treats these as unverified background. Use `POST /api/ingest-url` to extract a public URL first.
+
+## Download the review files
+
+Use the finished job’s `production_id`. A real MP4 is required. A missing or simulated video, or a cut awaiting a rebuild, returns `409`. The [archive](features.md#review-zip) uses relative filenames and streams to the client.
+
+```bash
+curl --fail -X POST "http://localhost:3456/api/content/$PRODUCTION_ID/review.zip" \
+  -H "x-api-key: $API_KEY" --output review.zip
+```
+
 ## Common requests
 
 ```bash
@@ -32,7 +77,7 @@ curl -X POST http://localhost:3456/api/jobs/:jobId/resume \
 # inspect the latest production-readiness evidence
 curl http://localhost:3456/api/readiness
 
-# run harmless live probes; add {"includePaidMedia":true} only to test paid image generation
+# run live checks, including potentially billable text and voice requests
 curl -X POST http://localhost:3456/api/readiness/run \
   -H "Content-Type: application/json" \
   -H "x-api-key: $API_KEY" \
@@ -116,8 +161,10 @@ curl -X POST http://localhost:3456/api/content/:contentId/approve \
 
 | Method | Route | Purpose |
 | --- | --- | --- |
+| POST | `/api/storyboard` | [Render plain text to MP4](#render-a-local-storyboard) |
 | POST | `/generate` | Queue a video-generation job |
 | GET | `/api/jobs/:jobId` | Job status and progress |
+| POST | `/api/jobs/:jobId/approve-script` | [Approve an edited script](#review-before-rendering) and begin production |
 | POST | `/api/jobs/:jobId/resume` | Resume from the first incomplete stage, or from `stage` |
 | POST | `/api/jobs/:jobId/cancel` | Cancel a job |
 | POST | `/api/ideas` | Add a content idea |
@@ -129,6 +176,7 @@ curl -X POST http://localhost:3456/api/content/:contentId/approve \
 | Method | Route | Purpose |
 | --- | --- | --- |
 | GET, PATCH | `/api/content/:productionId` | Read or edit a production |
+| POST | `/api/content/:productionId/review.zip` | [Stream a portable review copy](#download-the-review-files) |
 | POST | `/api/content/:productionId/approve` | Approve for scheduling |
 | POST | `/api/content/:productionId/reject` | Reject a production |
 | POST | `/api/content/:productionId/retry` | Start a new generation job for this production |

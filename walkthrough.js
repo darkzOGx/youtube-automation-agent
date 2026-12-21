@@ -1,4 +1,4 @@
-require('dotenv').config();
+if (require.main === module) require('dotenv').config();
 
 const inquirer = require('inquirer');
 const chalk = require('chalk');
@@ -62,7 +62,7 @@ const AI_PROVIDER_GUIDE = {
     ],
     models: [...PROVIDERS.openrouter.models],
     defaultModel: PROVIDERS.openrouter.defaultModel,
-    covers: 'scripts only (add a Gemini or OpenAI key for images/voice)',
+    covers: 'text only (add a voice provider for narration)',
     save(credentials, apiKey, model) {
       credentials.aiProvider = { provider: 'openrouter', apiKey, model };
     },
@@ -75,7 +75,7 @@ const AI_PROVIDER_GUIDE = {
     instructions: ['Create an account', 'Open the API keys page and create a key'],
     models: [...PROVIDERS.kimi.models],
     defaultModel: PROVIDERS.kimi.defaultModel,
-    covers: 'scripts only (add a Gemini or OpenAI key for images/voice)',
+    covers: 'text only (add a voice provider for narration)',
     save(credentials, apiKey, model) {
       credentials.aiProvider = { provider: 'kimi', apiKey, model };
     },
@@ -88,7 +88,7 @@ const AI_PROVIDER_GUIDE = {
     instructions: ['Create an account', 'Create an API key in the console'],
     models: [...PROVIDERS.mimo.models],
     defaultModel: PROVIDERS.mimo.defaultModel,
-    covers: 'scripts only (add a Gemini or OpenAI key for images/voice)',
+    covers: 'text only (add a voice provider for narration)',
     save(credentials, apiKey, model) {
       credentials.aiProvider = { provider: 'mimo', apiKey, model };
     },
@@ -101,7 +101,7 @@ const AI_PROVIDER_GUIDE = {
     instructions: ['Create an account', 'Create an API key in the console'],
     models: [...PROVIDERS.glm.models],
     defaultModel: PROVIDERS.glm.defaultModel,
-    covers: 'scripts only (add a Gemini or OpenAI key for images/voice)',
+    covers: 'text only (add a voice provider for narration)',
     save(credentials, apiKey, model) {
       credentials.aiProvider = { provider: 'glm', apiKey, model };
     },
@@ -114,7 +114,7 @@ const AI_PROVIDER_GUIDE = {
     instructions: ['Create an account and add credit', 'Create an API key and copy it'],
     models: [...PROVIDERS.deepseek.models],
     defaultModel: PROVIDERS.deepseek.defaultModel,
-    covers: 'scripts only (add a Gemini or OpenAI key for images/voice)',
+    covers: 'text only (add a voice provider for narration)',
     save(credentials, apiKey, model) {
       credentials.aiProvider = { provider: 'deepseek', apiKey, model };
     },
@@ -127,7 +127,7 @@ const AI_PROVIDER_GUIDE = {
     instructions: ['Create an account', 'Open Interface Key and create a key'],
     models: [...PROVIDERS.minimax.models],
     defaultModel: PROVIDERS.minimax.defaultModel,
-    covers: 'scripts only (add a Gemini or OpenAI key for images/voice)',
+    covers: 'text only (add a voice provider for narration)',
     save(credentials, apiKey, model) {
       credentials.aiProvider = { provider: 'minimax', apiKey, model };
     },
@@ -144,7 +144,7 @@ const AI_PROVIDER_GUIDE = {
     ],
     models: [...PROVIDERS.ollama.models],
     defaultModel: PROVIDERS.ollama.defaultModel,
-    covers: '100% local scripts ($0/mo — pair with Kokoro/Edge-TTS + Pexels for a zero-cost stack)',
+    covers: 'local scripts (pair with Kokoro or Piper for local narration)',
     save(credentials, apiKey, model) {
       const baseURL = /^https?:\/\//i.test(String(apiKey || '').trim())
         ? String(apiKey).trim()
@@ -280,10 +280,10 @@ class SetupWalkthrough {
   async stepSystemCheck() {
     this.header(1, 'Checking your system');
 
-    const nodeMajor = parseInt(process.versions.node.split('.')[0], 10);
-    console.log(nodeMajor >= 18
+    const [major, minor] = process.versions.node.split('.').map(Number);
+    console.log(major > 22 || (major === 22 && minor >= 13)
       ? chalk.green(`  ✓ Node.js ${process.versions.node}`)
-      : chalk.red(`  ✗ Node.js ${process.versions.node} — version 18+ is required (https://nodejs.org)`));
+      : chalk.red(`  ✗ Node.js ${process.versions.node} — version 22.13+ is required (https://nodejs.org)`));
 
     const ffmpegOk = await checkFFmpeg();
     console.log(ffmpegOk
@@ -618,7 +618,11 @@ class SetupWalkthrough {
 
     const hasText = this.cm.hasAITextProvider();
     const hasGemini = Boolean(creds.gemini?.apiKey || process.env.GEMINI_API_KEY);
-    const hasMedia = Boolean(creds.openai?.apiKey || process.env.OPENAI_API_KEY || hasGemini);
+    const hasImages = Boolean(creds.openai?.apiKey || process.env.OPENAI_API_KEY || hasGemini);
+    const hasVoice = hasImages || this.cm.hasLocalTTSProvider() || Boolean(
+      (creds.elevenLabs?.apiKey || process.env.ELEVENLABS_API_KEY) &&
+      (creds.elevenLabs?.voiceId || process.env.ELEVENLABS_VOICE_ID)
+    );
     const hasFFmpeg = await checkFFmpeg();
     const hasUpload = Boolean(creds.youtube && this.cm.tokens.youtube);
     const videoProviders = new VideoProviderRegistry(creds).list();
@@ -626,7 +630,8 @@ class SetupWalkthrough {
 
     const rows = [
       { ok: hasText, name: 'Write scripts & pick topics', fix: 'step 2 (AI provider)' },
-      { ok: hasMedia, name: 'Generate images & voice narration', fix: 'step 2 — use a Gemini or OpenAI key' },
+      { ok: hasVoice, name: 'Narrate a script', fix: 'choose a voice provider in docs/providers.md' },
+      { ok: hasImages, name: 'Generate AI images (optional)', fix: 'local slides also work without image keys' },
       { ok: hasFFmpeg, name: 'Assemble real .mp4 videos', fix: ffmpegInstallHint() },
       { ok: hasVideoProvider, name: 'Generate AI video clips', fix: 'step 3 — or keep the local slideshow provider' },
       { ok: hasUpload, name: 'Upload to YouTube', fix: 'step 4 (YouTube connection)' }
@@ -635,14 +640,14 @@ class SetupWalkthrough {
     for (const row of rows) {
       console.log(row.ok
         ? chalk.green(`  ✓ ${row.name}`)
-        : chalk.yellow(`  ✗ ${row.name} — re-run the walkthrough: ${row.fix}`));
+        : chalk.yellow(`  ✗ ${row.name} — ${row.fix}`));
     }
 
     console.log(chalk.cyan.bold('\n🚀 Next steps:'));
     console.log(chalk.white('  1. npm start'));
-    console.log(chalk.white('  2. Open http://localhost:3456 and press "Generate Content"'));
-    console.log(chalk.white('     (or wait — it generates automatically every day at 6 AM)'));
-    console.log(chalk.white('  3. Finished videos land in data/videos/ and upload as PRIVATE'));
+    console.log(chalk.white('  2. Open http://localhost:' + (process.env.PORT || 3456) + ' and choose Create video.'));
+    console.log(chalk.white('  3. Review the result in Pipeline. Approval is required by default before scheduling.'));
+    console.log(chalk.gray('  To disable scheduled work, choose Pause automation on the dashboard.'));
     console.log(chalk.gray('\nChanged your mind about anything? Just run: npm run walkthrough'));
   }
 }

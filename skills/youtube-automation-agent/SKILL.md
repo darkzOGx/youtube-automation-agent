@@ -28,7 +28,7 @@ Add to your MCP client config (Claude Code, Cursor, Antigravity):
 ## Available Workflows
 1. **Repo / Blog → Video + 3 Shorts**
    - Call `ingest_source_url` with a public GitHub repository or article URL.
-   - Or run via CLI: `npx youtube-automation-agent create --from-url <url> --short`
+   - Or run via CLI: `node bin/cli.js create --from-url <url> --short --review-script`
 2. **Apply a Viral Channel Recipe**
    - Call `list_channel_recipes` (`faceless-history`, `ai-tech-digest`, `storytime-shorts`, `github-repo-explainer`, `quiz-did-you-know`).
 3. **Check Outlier Opportunities**

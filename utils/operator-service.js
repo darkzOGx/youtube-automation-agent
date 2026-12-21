@@ -1,6 +1,7 @@
 const fs = require('fs').promises;
 const axios = require('axios');
 const { Logger } = require('./logger');
+const { validateYouTubeMetadata } = require('./youtube-metadata-validator');
 
 class OperatorService {
   constructor(db, options = {}) {
@@ -12,7 +13,8 @@ class OperatorService {
   async runQualityChecks(production, profile = {}) {
     const title = String(production.seo?.title || production.script?.title || '').trim();
     const description = String(production.seo?.description || '').trim();
-    const tags = Array.isArray(production.seo?.tags) ? production.seo.tags : [];
+    const metadata = validateYouTubeMetadata({ ...production.seo, title, description });
+    const tags = metadata.value.tags;
     const script = String(production.script?.fullScript || '').trim();
     const finalVideo = production.assets?.finalVideo;
     const thumbnail = production.assets?.thumbnail;
@@ -37,6 +39,8 @@ class OperatorService {
           ? 'Only a simulated video was produced'
           : finalVideo?.path ? 'Final MP4 is ready' : 'Final MP4 is missing')
     ];
+
+    if (!metadata.valid) checks.push(this.check('upload_metadata', false, metadata.errors.join(' ')));
 
     const topic = String(production.strategy?.topic || '').trim();
     if (topic) {
@@ -100,7 +104,7 @@ class OperatorService {
         ? `${provenance.summary?.resolvedClaims || 0} factual claims resolved against reviewed evidence`
         : provenance.status === 'not_required'
           ? 'No externally verifiable factual claims were declared'
-          : `${unresolved} factual claim${unresolved === 1 ? '' : 's'} still require evidence review`));
+          : `${unresolved} factual claim${unresolved === 1 ? '' : 's'} still require${unresolved === 1 ? 's' : ''} evidence review`));
 
     const discoverability = production.discoverability;
     if (discoverability) {
@@ -128,8 +132,8 @@ class OperatorService {
       const unlicensedUploads = scenes.filter(scene => scene.assetOrigin === 'uploaded' && !scene.rightsConfirmed);
       checks.push(this.check('scene_integrity', invalidScenes.length === 0,
         invalidScenes.length === 0
-          ? `${scenes.length} scene${scenes.length === 1 ? '' : 's'} are rebuilt and current`
-          : `${invalidScenes.length} scene${invalidScenes.length === 1 ? '' : 's'} still require repair or rebuild`));
+          ? `${scenes.length} scene${scenes.length === 1 ? '' : 's'} ${scenes.length === 1 ? 'is' : 'are'} rebuilt and current`
+          : `${invalidScenes.length} scene${invalidScenes.length === 1 ? '' : 's'} still require${invalidScenes.length === 1 ? 's' : ''} repair or rebuild`));
       checks.push(this.check('scene_rights', unlicensedUploads.length === 0,
         unlicensedUploads.length === 0
           ? 'Replacement scene assets have rights confirmation'

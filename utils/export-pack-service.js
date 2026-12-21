@@ -14,7 +14,7 @@ function truncate(value, limit) {
 
 function toHashtags(tags = [], extra = [], limit = 7) {
   const merged = [...tags, ...extra]
-    .map(tag => String(tag || '').replace(/[^a-zA-Z0-9]+/g, '').trim())
+    .map(tag => String(tag || '').replace(/[^\p{L}\p{N}]+/gu, '').trim())
     .filter(tag => tag.length >= 2);
   const unique = [];
   const seen = new Set();
@@ -30,6 +30,10 @@ function toHashtags(tags = [], extra = [], limit = 7) {
 
 function extractSections(bundle = {}) {
   const sections = [];
+  if (bundle.assets?.finalVideo?.provider?.actualProvider === 'scene-repair' && bundle.scenes?.length) {
+    return bundle.scenes.filter(scene => scene.scriptText)
+      .map(scene => ({ label: scene.label || 'Scene', text: cleanText(scene.scriptText) }));
+  }
   const script = bundle.script || {};
   if (script.hook?.text) {
     sections.push({ label: 'Hook', text: cleanText(script.hook.text) });
@@ -100,7 +104,7 @@ class ExportPackService {
       truncate(hook, 240),
       '',
       ...(takeaways.length ? ['Key takeaways:', ...takeaways.map(item => `• ${item}`), ''] : []),
-      truncate(description || 'Built and verified with clear sources before publishing.', 400),
+      ...(description ? [truncate(description, 400)] : []),
       ...(youtubeUrl ? ['', `Watch the full video here: ${youtubeUrl}`] : []),
       '',
       'What part surprised you most? Let me know in the comments.',
@@ -216,7 +220,7 @@ class ExportPackService {
       throw error;
     }
 
-    const shorts = this.db.listShortClips ? await this.db.listShortClips(productionId) : [];
+    const shorts = bundle.shorts || (this.db.listShortClips ? await this.db.listShortClips(productionId) : []);
     const title = cleanText(bundle.editorData?.title || bundle.seo?.title || bundle.script?.title || 'Untitled video');
     const platforms = this.buildPlatforms(bundle, shorts);
     const outputDir = path.join(this.outputRoot, productionId);

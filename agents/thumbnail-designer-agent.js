@@ -1,386 +1,134 @@
+const { randomUUID } = require('node:crypto');
+const fs = require('node:fs/promises');
+const path = require('node:path');
 const sharp = require('sharp');
-const path = require('path');
-const fs = require('fs').promises;
-const { Logger } = require('../utils/logger');
+const { typeset } = require('../utils/slide-renderer');
+
+const PALETTES = {
+  tutorial: ['#061529', '#1950a8', '#ff905c'],
+  explainer: ['#0e1029', '#5441bd', '#7af5db'],
+  list: ['#251322', '#b72652', '#ffdb70'],
+  review: ['#071f25', '#047880', '#ffbc71'],
+  story: ['#1c1029', '#894398', '#ffc78c'],
+  news: ['#131b2f', '#2748ac', '#8be9ff']
+};
+
+function colorsFor(type) {
+  const [primary, secondary, accent] = Object.hasOwn(PALETTES, type) ? PALETTES[type] : PALETTES.explainer;
+  return { primary, secondary, accent };
+}
 
 class ThumbnailDesignerAgent {
-  constructor(db, credentials) {
+  constructor(db, credentials, { dataRoot = path.join(__dirname, '..', 'data') } = {}) {
     this.db = db;
-    this.credentials = credentials;
-    this.logger = new Logger('ThumbnailDesigner');
-    this.templatesPath = path.join(__dirname, '..', 'data', 'thumbnail-templates');
+    this.outputDir = path.join(dataRoot, 'thumbnails');
   }
 
   async initialize() {
-    this.logger.info('Initializing Thumbnail Designer Agent...');
-    await this.ensureTemplatesDirectory();
+    await fs.mkdir(this.outputDir, { recursive: true });
     return true;
   }
 
-  async ensureTemplatesDirectory() {
-    try {
-      await fs.mkdir(this.templatesPath, { recursive: true });
-      await fs.mkdir(path.join(__dirname, '..', 'uploads', 'thumbnails'), { recursive: true });
-    } catch (error) {
-      this.logger.error('Failed to create directories:', error);
-    }
-  }
-
   async generateThumbnail(script) {
-    try {
-      this.logger.info(`Generating thumbnail for: ${script.title}`);
-      
-      // Generate thumbnail concept
-      const concept = await this.generateConcept(script);
-      
-      // Create thumbnail prompt for AI generation
-      const prompt = await this.createPrompt(concept);
-      
-      // Generate base thumbnail
-      const thumbnailPath = await this.createThumbnail(concept);
-      
-      // Add text overlay
-      const finalThumbnail = await this.addTextOverlay(thumbnailPath, concept);
-      
-      // Optimize for YouTube
-      const optimizedThumbnail = await this.optimizeForYouTube(finalThumbnail);
-      
-      const thumbnailData = {
-        path: optimizedThumbnail,
-        concept,
-        prompt,
-        dimensions: { width: 1280, height: 720 },
-        fileSize: await this.getFileSize(optimizedThumbnail),
-        createdAt: new Date().toISOString()
-      };
-      
-      // Save to database
-      await this.db.saveThumbnail(thumbnailData);
-      
-      this.logger.info('Thumbnail generated successfully');
-      return thumbnailData;
-    } catch (error) {
-      this.logger.error('Failed to generate thumbnail:', error);
-      throw error;
-    }
+    const concept = this.generateConcept(script);
+    const file = await this.render(concept);
+    const thumbnail = {
+      path: file, concept,
+      prompt: 'Editorial cover for ' + concept.title,
+      dimensions: { width: 1280, height: 720 },
+      fileSize: (await fs.stat(file)).size,
+      createdAt: new Date().toISOString()
+    };
+    await this.db.saveThumbnail(thumbnail);
+    return thumbnail;
   }
 
-  async generateConcept(script) {
-    const concepts = {
-      tutorial: {
-        style: 'clean',
-        elements: ['step numbers', 'arrows', 'progress indicators'],
-        colors: ['blue', 'white', 'green'],
-        emotion: 'helpful'
-      },
-      explainer: {
-        style: 'informative',
-        elements: ['icons', 'diagrams', 'question marks'],
-        colors: ['purple', 'yellow', 'white'],
-        emotion: 'curious'
-      },
-      list: {
-        style: 'numbered',
-        elements: ['large numbers', 'countdown', 'highlights'],
-        colors: ['red', 'yellow', 'black'],
-        emotion: 'exciting'
-      },
-      review: {
-        style: 'comparative',
-        elements: ['product image', 'rating stars', 'vs symbol'],
-        colors: ['orange', 'gray', 'white'],
-        emotion: 'analytical'
-      },
-      story: {
-        style: 'dramatic',
-        elements: ['faces', 'emotion', 'journey path'],
-        colors: ['dark blue', 'gold', 'white'],
-        emotion: 'intriguing'
-      }
-    };
-
-    const baseConcept = concepts[script.metadata?.strategy?.contentType?.toLowerCase()] || concepts.explainer;
-    
+  generateConcept(script) {
+    const type = String(script.metadata?.strategy?.contentType || '').toLowerCase();
+    const title = String(script.title || '').replace(/\s+/g, ' ').trim();
+    if (!title) throw new Error('A thumbnail needs a title.');
     return {
-      title: this.formatThumbnailTitle(script.title),
-      style: baseConcept.style,
-      primaryText: this.extractPrimaryText(script.title),
-      secondaryText: this.generateSecondaryText(script),
-      elements: baseConcept.elements,
-      colors: {
-        primary: baseConcept.colors[0],
-        secondary: baseConcept.colors[1],
-        accent: baseConcept.colors[2]
-      },
-      emotion: baseConcept.emotion,
-      composition: this.selectComposition(),
-      effects: this.selectEffects()
+      title, primaryText: title,
+      secondaryText: Object.hasOwn(PALETTES, type) ? type.toUpperCase() : '',
+      colors: colorsFor(type), composition: 'split', style: 'editorial'
     };
   }
 
-  formatThumbnailTitle(title) {
-    // Shorten title for thumbnail
-    const words = title.split(' ');
-    if (words.length > 5) {
-      return words.slice(0, 5).join(' ') + '...';
+  // Keep the subject visible at feed size. The lettering goes through the
+  // same escaped, measured text renderer as the video, never into SVG markup.
+  async createThumbnail(concept) {
+    const { primary, secondary, accent } = concept.colors;
+    const centered = concept.composition === 'centered';
+    const rings = Array.from({ length: 10 }, (_, i) =>
+      `<circle r="${172 + 44 * i}" stroke="${accent}" stroke-width="${i ? 2 : 8}" opacity="${0.55 - 0.05 * i}" fill="none"/>`
+    ).join('');
+    const play = `<circle r="142" fill="url(#glow)"/>
+      <path d="M-32 -65 Q-55 -77 -55 -51 V51 Q-55 77 -32 65 L74 10 Q91 0 74 -10 Z" fill="${primary}"/>`;
+    return Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720">
+      <defs>
+        <radialGradient id="sky" cx="86%" cy="36%" r="74%">
+          <stop stop-color="${secondary}"/><stop offset="1" stop-color="${primary}"/>
+        </radialGradient>
+        <linearGradient id="glow" x1="0" x2=".7" y1="0" y2="1">
+          <stop stop-color="#fff7e8"/><stop offset=".8" stop-color="${accent}"/>
+        </linearGradient>
+        <linearGradient id="fade">
+          <stop offset=".23" stop-color="${primary}"/><stop offset=".74" stop-color="${primary}" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      <rect width="1280" height="720" fill="url(#sky)"/>
+      <g transform="translate(${centered ? '1210 70' : '1040 360'})">${rings}${centered ? '' : play}</g>
+      <rect width="1280" height="720" fill="${centered ? primary : 'url(#fade)'}" opacity="${centered ? 0.48 : 1}"/>
+    </svg>`);
+  }
+
+  async addTextOverlay(background, concept) {
+    const centered = concept.composition === 'centered';
+    const headline = await typeset(concept.primaryText, '#ffffff', 130, centered ? 1060 : 740,
+      475, true, centered ? 'center' : 'left');
+    const label = await typeset(concept.secondaryText || '', concept.colors.accent, 36, 580, 54, true);
+    const offset = label ? label.height + 38 : 0;
+    const top = Math.round((720 - headline.height - offset) / 2);
+    const layers = [{
+      input: headline.input, left: centered ? Math.round((1280 - headline.width) / 2) : 78, top: top + offset
+    }];
+    if (label) {
+      const left = centered ? Math.round((1280 - label.width) / 2) : 78;
+      layers.push({ input: label.input, left, top });
     }
-    return title;
+    return sharp(background).composite(layers).png().toBuffer();
   }
 
-  extractPrimaryText(title) {
-    // Extract most impactful words
-    const impactWords = ['ultimate', 'complete', 'secret', 'truth', 'how', 'why', 'best', 'top', 'guide', 'master'];
-    const titleWords = title.toLowerCase().split(' ');
-    
-    const foundImpactWords = titleWords.filter(word => impactWords.includes(word));
-    
-    if (foundImpactWords.length > 0) {
-      return foundImpactWords[0].toUpperCase();
-    }
-    
-    // Extract numbers if present
-    const numbers = title.match(/\d+/);
-    if (numbers) {
-      return numbers[0];
-    }
-    
-    // Use first significant word
-    return titleWords.find(word => word.length > 4)?.toUpperCase() || 'WATCH';
+  async optimizeForYouTube(image, suffix = '') {
+    const file = path.join(this.outputDir, 'thumbnail' + suffix + '_' + randomUUID() + '.jpg');
+    await sharp(image).jpeg({ quality: 91, progressive: true, chromaSubsampling: '4:4:4' }).toFile(file);
+    return file;
   }
 
-  generateSecondaryText(script) {
-    if (script.metadata && script.metadata.strategy) {
-      const strategy = script.metadata.strategy;
-      
-      if (strategy.contentType === 'Tutorial') {
-        return 'STEP BY STEP';
-      } else if (strategy.contentType === 'List') {
-        return 'YOU WON\'T BELIEVE #1';
-      } else if (strategy.contentType === 'Review') {
-        return 'HONEST REVIEW';
-      }
-    }
-    
-    return 'MUST WATCH';
-  }
-
-  selectComposition() {
-    const compositions = [
-      'rule-of-thirds',
-      'centered',
-      'diagonal',
-      'golden-ratio',
-      'symmetrical'
-    ];
-    
-    return compositions[Math.floor(Math.random() * compositions.length)];
-  }
-
-  selectEffects() {
-    return {
-      blur: Math.random() > 0.5,
-      vignette: Math.random() > 0.7,
-      glow: Math.random() > 0.6,
-      shadow: true,
-      border: Math.random() > 0.8
-    };
-  }
-
-  async createPrompt(concept) {
-    const prompt = `Create a YouTube thumbnail with the following specifications:
-    Style: ${concept.style}
-    Primary Text: "${concept.primaryText}"
-    Secondary Text: "${concept.secondaryText}"
-    Color Scheme: ${concept.colors.primary}, ${concept.colors.secondary}, ${concept.colors.accent}
-    Elements to include: ${concept.elements.join(', ')}
-    Emotional tone: ${concept.emotion}
-    Composition: ${concept.composition}
-    
-    The thumbnail should be eye-catching, professional, and optimized for high click-through rate.
-    Resolution: 1280x720px
-    Format: High contrast, bold text, clear imagery`;
-    
-    return prompt;
-  }
-
-  async createThumbnail(concept, suffix = '') {
-    // Create a base thumbnail using Sharp
-    const width = 1280;
-    const height = 720;
-    
-    const marker = suffix ? `_${suffix}` : '';
-    const outputPath = path.join(__dirname, '..', 'uploads', 'thumbnails', `thumbnail${marker}_${Date.now()}.png`);
-    
-    // Create gradient background
-    const svg = `
-      <svg width="${width}" height="${height}">
-        <defs>
-          <linearGradient id="gradient" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" style="stop-color:${this.hexToRgb(concept.colors.primary)};stop-opacity:1" />
-            <stop offset="100%" style="stop-color:${this.hexToRgb(concept.colors.secondary)};stop-opacity:1" />
-          </linearGradient>
-        </defs>
-        <rect width="${width}" height="${height}" fill="url(#gradient)" />
-      </svg>
-    `;
-    
-    await sharp(Buffer.from(svg))
-      .resize(width, height)
-      .png()
-      .toFile(outputPath);
-    
-    return outputPath;
-  }
-
-  hexToRgb(color) {
-    // Color name to hex mapping
-    const colors = {
-      'blue': '#0066CC',
-      'red': '#CC0000',
-      'green': '#00CC66',
-      'yellow': '#FFCC00',
-      'purple': '#6600CC',
-      'orange': '#FF6600',
-      'white': '#FFFFFF',
-      'black': '#000000',
-      'gray': '#808080',
-      'dark blue': '#003366',
-      'gold': '#FFD700'
-    };
-    
-    return colors[color] || '#000000';
-  }
-
-  async addTextOverlay(imagePath, concept, suffix = '') {
-    const marker = suffix ? `_${suffix}` : '';
-    const outputPath = path.join(__dirname, '..', 'uploads', 'thumbnails', `thumbnail_final${marker}_${Date.now()}.png`);
-    
-    // Create text overlay SVG
-    const textSvg = `
-      <svg width="1280" height="720">
-        <style>
-          .primary { 
-            fill: ${concept.colors.accent === 'white' ? 'white' : 'black'}; 
-            font-size: 120px; 
-            font-weight: bold; 
-            font-family: Arial, sans-serif;
-            text-anchor: middle;
-          }
-          .secondary { 
-            fill: ${concept.colors.accent}; 
-            font-size: 60px; 
-            font-weight: bold; 
-            font-family: Arial, sans-serif;
-            text-anchor: middle;
-          }
-          .shadow {
-            fill: black;
-            opacity: 0.5;
-          }
-        </style>
-        
-        <!-- Shadow -->
-        <text x="642" y="302" class="primary shadow">${concept.primaryText}</text>
-        <text x="642" y="402" class="secondary shadow">${concept.secondaryText}</text>
-        
-        <!-- Main text -->
-        <text x="640" y="300" class="primary">${concept.primaryText}</text>
-        <text x="640" y="400" class="secondary">${concept.secondaryText}</text>
-      </svg>
-    `;
-    
-    const textOverlay = await sharp(Buffer.from(textSvg)).png().toBuffer();
-    
-    await sharp(imagePath)
-      .composite([{
-        input: textOverlay,
-        top: 0,
-        left: 0
-      }])
-      .toFile(outputPath);
-    
-    return outputPath;
-  }
-
-  async optimizeForYouTube(imagePath, suffix = '') {
-    const marker = suffix ? `_${suffix}` : '';
-    const outputPath = path.join(__dirname, '..', 'uploads', 'thumbnails', `thumbnail_optimized${marker}_${Date.now()}.jpg`);
-    
-    // YouTube optimization: JPEG format, proper compression
-    await sharp(imagePath)
-      .resize(1280, 720, {
-        fit: 'cover',
-        position: 'centre'
-      })
-      .jpeg({
-        quality: 90,
-        progressive: true,
-        optimizeScans: true
-      })
-      .toFile(outputPath);
-    
-    // Verify file size (YouTube limit is 2MB)
-    const stats = await fs.stat(outputPath);
-    if (stats.size > 2 * 1024 * 1024) {
-      // Re-compress if too large
-      await sharp(imagePath)
-        .resize(1280, 720)
-        .jpeg({ quality: 80 })
-        .toFile(outputPath);
-    }
-    
-    return outputPath;
-  }
-
-  async getFileSize(filePath) {
-    const stats = await fs.stat(filePath);
-    return stats.size;
+  async render(concept, suffix = '') {
+    const background = await this.createThumbnail(concept, suffix);
+    const overlay = await this.addTextOverlay(background, concept, suffix);
+    return this.optimizeForYouTube(overlay, suffix);
   }
 
   async generateABVariants(concept) {
-    const concepts = [
-      {
-        label: 'Color contrast',
-        concept: {
-          ...concept,
-          colors: {
-            primary: concept.colors.secondary,
-            secondary: concept.colors.primary,
-            accent: concept.colors.accent
-          }
-        }
-      },
-      {
-        label: 'Alternate promise',
-        concept: { ...concept, primaryText: this.generateAlternativeText(concept.primaryText) }
-      },
-      {
-        label: 'Centered composition',
-        concept: { ...concept, composition: 'centered' }
-      }
-    ];
-    const variants = [];
-    for (let index = 0; index < concepts.length; index++) {
-      const { label, concept: variantConcept } = concepts[index];
-      const suffix = `experiment_${index + 1}`;
-      const base = await this.createThumbnail(variantConcept, suffix);
-      const overlay = await this.addTextOverlay(base, variantConcept, suffix);
-      const optimized = await this.optimizeForYouTube(overlay, suffix);
-      variants.push({ label, path: optimized, concept: variantConcept });
-    }
-    return variants;
-  }
-
-  generateAlternativeText(originalText) {
-    const alternatives = {
-      'HOW': 'WHY',
-      'BEST': 'TOP',
-      'GUIDE': 'SECRETS',
-      'TRUTH': 'FACTS',
-      'ULTIMATE': 'COMPLETE'
+    // Compare layouts without changing the promise or adding fabricated copy.
+    const base = {
+      ...concept, primaryText: concept.title || concept.primaryText,
+      colors: colorsFor(concept.secondaryText?.toLowerCase()), composition: 'split'
     };
-    
-    return alternatives[originalText] || originalText + '!';
+    const variants = [
+      ['Color contrast', { ...base, colors: colorsFor(base.colors.primary === PALETTES.list[0] ? 'review' : 'list') }],
+      base.secondaryText
+        ? ['Headline only', { ...base, secondaryText: '' }]
+        : ['Warm palette', { ...base, colors: colorsFor('story') }],
+      ['Centered title', { ...base, composition: 'centered' }]
+    ];
+    const results = [];
+    for (const [label, variant] of variants) {
+      results.push({ label, path: await this.render(variant, '_experiment_' + (results.length + 1)), concept: variant });
+    }
+    return results;
   }
 }
 
