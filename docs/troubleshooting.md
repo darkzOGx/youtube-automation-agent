@@ -5,6 +5,7 @@ Start with `npm run sample`. If it produces a playable MP4, local rendering work
 | Problem | Fix |
 | --- | --- |
 | `npm ci` fails, or SQLite reports a missing native binding | Use Node.js 22.13+ and reinstall with `npm ci`. Allow the pinned SQLite install script. If a prebuilt binary is unavailable, see the [SQLite build instructions](https://github.com/TryGhost/node-sqlite3#source-install). |
+| Linux reports `GLIBC_2.38` missing when loading `node_sqlite3.node` | The prebuilt Linux x64 binding needs glibc 2.38 or later. Use the [Docker image](../README.md#docker) based on Debian Trixie or [build SQLite from source](https://github.com/TryGhost/node-sqlite3#source-install) on your host. |
 | `npm run sample` cannot find FFmpeg | Install a build with libx264 and the xfade filter. Put `ffmpeg` on PATH or set `FFMPEG_PATH` to the executable. |
 | `Missing credentials for: an AI provider` | Configure any one text provider with `npm run walkthrough` or `npm run credentials:setup`. OpenAI isn't required. |
 | Google sign-in shows `Error 403: access_denied` | Add your Google account as a test user under **Google Auth Platform → Audience**. While the app is in Testing mode, Google expires the sign-in after 7 days. |

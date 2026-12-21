@@ -47,5 +47,10 @@ jobs:
         if: matrix.node == 24
         run: |
           docker build --tag youtube-agent:ci .
-          docker run --rm --network none youtube-agent:ci node -e "require('./index')"
-          docker run --rm --network none youtube-agent:ci npm run sample
+          docker run --rm --network none -e HOST=127.0.0.1 youtube-agent:ci sh -ec '
+            node index.js &
+            server=$!
+            trap "kill $server 2>/dev/null || true" EXIT
+            curl -fsS --retry-connrefused --retry 12 --retry-delay 1 http://127.0.0.1:3456/health
+            npm run sample
+          '
