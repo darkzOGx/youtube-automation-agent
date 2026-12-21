@@ -13,6 +13,17 @@ function cleanText(value) {
   return removeControlCharacters(value, ' ').replace(/\s+/g, ' ').trim();
 }
 
+function cleanDescription(value) {
+  // Descriptions are multi-line on YouTube: keep line breaks (normalising
+  // CRLF/CR to LF) while still stripping other control characters.
+  return Array.from(String(value ?? '').replace(/\r\n?/g, '\n')).map(character => {
+    if (character === '\n') return character;
+    const code = character.charCodeAt(0);
+    if (character === '\t') return ' ';
+    return code <= 31 || code === 127 ? '' : character;
+  }).join('');
+}
+
 function normalizeTags(input) {
   const values = Array.isArray(input) ? input : String(input || '').split(',');
   const unique = [];
@@ -37,7 +48,7 @@ function normalizeYouTubeMetadata(metadata = {}) {
   const snippet = metadata.snippet || metadata.seo || metadata;
   return {
     title: cleanText(snippet.title).slice(0, MAX_TITLE_LENGTH),
-    description: removeControlCharacters(snippet.description).slice(0, MAX_DESCRIPTION_LENGTH).trim(),
+    description: cleanDescription(snippet.description).slice(0, MAX_DESCRIPTION_LENGTH).trim(),
     tags: normalizeTags(snippet.tags),
     categoryId: String(snippet.categoryId ?? snippet.metadata?.category ?? '22').trim(),
     defaultLanguage: String(snippet.defaultLanguage ?? snippet.metadata?.language ?? 'en').trim(),
