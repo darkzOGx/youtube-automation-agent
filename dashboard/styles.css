@@ -913,6 +913,7 @@ kbd { font-family: var(--font-sans); border: 1px solid var(--line-strong); paddi
   .pipeline-item { padding: 14px; }
   .pipeline-title { gap: 10px; }
   .pipeline-title .media-tile { width: 88px; }
+  #welcome-setup .button { width: 100%; min-height: 44px; }
   .ingest-row { flex-wrap: wrap; }
   .ingest-row .grow { flex-basis: 100%; }
   .dialog { padding: 16px; max-height: calc(100dvh - 28px); }

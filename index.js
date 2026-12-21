@@ -274,7 +274,7 @@ class YouTubeAutomationAgent {
       if (this.setupRequired) {
         console.log(chalk.yellow('\n⚠️  No AI text provider configured yet.'));
         console.log(chalk.yellow('Run: npm run walkthrough  (or try the sandbox: npm run demo)'));
-        this.logger.warn('Dashboard started in setup mode; generation and publishing are disabled');
+        this.logger.warn('Local storyboards are available. AI production and publishing are disabled.');
       } else {
         if (this.localOnlyMode) {
           console.log(chalk.cyan('\n💡 Local Studio mode active — generating real MP4s locally without YouTube OAuth.'));
@@ -2611,7 +2611,7 @@ class YouTubeAutomationAgent {
       if (this.demoMode) {
         console.log(chalk.magenta('\n🧪 Interactive Demo Sandbox active — isolated temp database; YouTube publishing is disabled.'));
       } else if (this.setupRequired) {
-        console.log(chalk.yellow('\n⚙️  Setup is required. The dashboard is available; run npm run walkthrough to enable generation (or npm run demo to explore).'));
+        console.log(chalk.yellow('\n⚙️  Open Create video for a local storyboard. Run npm run walkthrough to set up AI production.'));
       } else if (this.localOnlyMode) {
         console.log(chalk.cyan('\n🎬 Local Studio mode active — create real MP4s, Shorts, Export Packs, and Dubs locally without YouTube OAuth.'));
       } else {

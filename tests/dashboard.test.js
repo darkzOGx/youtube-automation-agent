@@ -182,5 +182,25 @@ test('Creator dashboard in an isolated workspace', async t => {
       assert.equal(await page.inputValue('#generate-form [name=topic]'), '');
       assert.equal(await page.inputValue('#profile-form [name=channelName]'), 'AI Workflow Lab');
     });
+
+    await t.test('A new channel without providers opens directly in the local editor on a phone', async () => {
+      await page.setViewportSize({ width: 375, height: 812 });
+      await page.evaluate(() => {
+        /* global renderDashboard */
+        Object.assign(ui.state.system, { demoMode: false, setupRequired: true });
+        ui.state.pipeline = [];
+        ui.state.jobs = [];
+        renderDashboard();
+      });
+      const start = page.locator('#start-storyboard');
+      const [first, second] = await page.locator('#welcome-setup button').evaluateAll(buttons =>
+        buttons.map(button => button.getBoundingClientRect().toJSON()));
+      assert.ok(first.height >= 44 && second.height >= 44 && second.top - first.bottom >= 8, JSON.stringify([first, second]));
+      await start.click();
+      assert.ok(await page.isVisible('#storyboard-form'));
+      assert.ok(await page.isEnabled('#storyboard-form button'));
+      assert.ok(await page.isDisabled('#generate-form [type=submit]'));
+      assert.ok(await page.locator('#generate-dialog').evaluate(el => el.scrollWidth <= el.clientWidth));
+    });
   });
 });

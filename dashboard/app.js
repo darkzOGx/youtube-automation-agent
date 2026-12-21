@@ -183,11 +183,11 @@ function renderDashboard() {
   $('#setup-banner').classList.toggle('hidden', !setupRequired);
   $('.console-version').textContent = version ? `v${version}` : '';
   $('#system-label').textContent = demoMode ? 'Demo mode'
-    : setupRequired ? 'Setup required'
+    : setupRequired ? 'Storyboard mode'
       : localOnlyMode ? 'Local studio'
         : automationPaused ? 'Automation paused' : `${agents.length} agents online`;
   $('#system-note').textContent = demoMode ? 'Sample data · Publishing off'
-    : setupRequired ? 'Local storyboard available'
+    : setupRequired ? 'AI production off'
       : localOnlyMode ? 'YouTube disconnected'
         : state.settings?.approval_required === 'false' ? 'Manual approval off' : 'Manual approval required';
   $('#system-dot').classList.toggle('online', demoMode || (initialized && !automationPaused && !setupRequired));

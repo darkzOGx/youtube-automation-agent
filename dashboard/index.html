@@ -89,7 +89,7 @@
       <div id="loading" class="loading-bar"></div>
       <div id="toast" class="toast hidden" role="status"></div>
       <div id="setup-banner" class="setup-banner hidden">
-        <div><strong>Connect a generation provider</strong><p>Run the setup wizard in your project terminal to start creating videos.</p></div>
+        <div><strong>Local storyboards are available</strong><p>For AI scripts and narration, run the setup wizard in your project terminal.</p></div>
         <button data-copy-setup class="button secondary"><code>npm run walkthrough</code>Copy</button>
       </div>
 
@@ -100,9 +100,11 @@
               <p class="eyebrow">Getting started</p>
               <h2>Make your first video</h2>
               <div id="welcome-setup">
-                <p>Turn your own text into a silent MP4 with a local storyboard. For AI narration and scripting, run the setup wizard.</p>
-                <button class="button primary" id="start-storyboard">Make a storyboard</button>
-                <button class="button secondary" data-copy-setup><code>npm run walkthrough</code>Copy</button>
+                <p>Turn your text into a silent MP4 without an account. For AI scripts and narration, run the setup command in your terminal.</p>
+                <div class="inline-actions">
+                  <button class="button primary" id="start-storyboard">Make a storyboard</button>
+                  <button class="button secondary" data-copy-setup><code>npm run walkthrough</code>Copy</button>
+                </div>
               </div>
               <div id="welcome-create">
                 <p>Start with a topic, article or repository. Choose the format and voice for your channel, then review the finished video here.</p>
@@ -440,7 +442,7 @@ From below, the bridge becomes a ceiling.</textarea>
       <p class="panel-note" id="storyboard-hint">Start each slide with a heading (80 characters). Add up to 200 characters on the following lines.</p>
       <div class="form-grid two">
         <label><span>Frame</span><select name="format"><option value="landscape">Landscape · 16:9</option><option value="vertical">Vertical · 9:16</option></select></label>
-        <label><span>Backdrop</span><select name="backdrop"><option value="abstract">Contours</option><optgroup label="AI illustrations"><option value="bridge" selected>Bridge</option><option value="concorde">Concorde</option><option value="ocean">Ocean</option><option value="subway">Subway</option></optgroup></select></label>
+        <label><span>Backdrop</span><select name="backdrop"><option value="abstract">Contours</option><optgroup label="AI illustrations"><option value="bridge" selected>Bridge</option><option value="concorde">Concorde</option><option value="ocean">Underwater data center</option><option value="subway">Subway</option></optgroup></select></label>
       </div>
       <video id="storyboard-preview" class="hidden" aria-label="Silent storyboard preview" controls playsinline muted></video>
       <div class="form-actions">
