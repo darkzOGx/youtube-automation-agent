@@ -1029,6 +1029,16 @@ class SystemTest {
       throw new Error('YouTube metadata normalization is unsafe or invalid');
     }
 
+    const multiline = validateYouTubeMetadata({
+      title: 'A valid title',
+      description: 'First line\r\nSecond line\n\nhttps://example.com\u0007',
+      tags,
+      metadata: { category: 22, language: 'en' }
+    });
+    if (multiline.value.description !== 'First line\nSecond line\n\nhttps://example.com') {
+      throw new Error('YouTube description line breaks were not preserved');
+    }
+
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-readiness-db-'));
     const persistenceDb = new Database();
     persistenceDb.dbPath = path.join(directory, 'readiness.db');
