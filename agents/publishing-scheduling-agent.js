@@ -4,6 +4,7 @@ const fsSync = require('fs');
 const path = require('path');
 const { Logger } = require('../utils/logger');
 const { assertValidYouTubeMetadata } = require('../utils/youtube-metadata-validator');
+const { channelMadeForKids } = require('../utils/made-for-kids');
 
 class PublishingSchedulingAgent {
   constructor(db, credentials) {
@@ -204,6 +205,10 @@ class PublishingSchedulingAgent {
     }
     const safeMetadata = validation.value;
     
+    // The reviewer's per-video choice wins over the channel default. Shorts follow their source video.
+    const provenance = await this.db.getContentProvenance?.(metadata.sourceProductionId || scheduleEntry.productionId);
+    const madeForKids = provenance?.madeForKids ?? channelMadeForKids(this.credentials.workspaceId);
+
     // Prepare video metadata
     const requestedPrivacy = metadata.privacyStatus || process.env.DEFAULT_PRIVACY_STATUS || 'private';
     const scheduledFor = new Date(scheduleEntry.publishTime);
@@ -219,7 +224,7 @@ class PublishingSchedulingAgent {
       },
       status: {
         privacyStatus: futureSchedule ? 'private' : requestedPrivacy,
-        selfDeclaredMadeForKids: false,
+        selfDeclaredMadeForKids: madeForKids,
         containsSyntheticMedia: metadata.containsSyntheticMedia === true
       }
     };

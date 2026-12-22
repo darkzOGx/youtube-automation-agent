@@ -43,6 +43,7 @@ const { DemoSeedService } = require('./utils/demo-seed-service');
 const { AIVideoGenerator } = require('./utils/ai-video-generator');
 const { formatPronunciationLexicon } = require('./utils/audio-mastering-service');
 const { SSEHub } = require('./utils/sse-hub');
+const { channelMadeForKids } = require('./utils/made-for-kids');
 const { ChannelWorkspaceManager } = require('./utils/channel-workspace-manager');
 const { createWorkspacesRouter } = require('./routes/workspaces-routes');
 const crypto = require('crypto');
@@ -1010,6 +1011,7 @@ class YouTubeAutomationAgent {
         : [];
       decorated.captionStyles = listCaptionStyles();
       decorated.supportedLanguages = SUPPORTED_LANGUAGES;
+      decorated.channelMadeForKids = channelMadeForKids(this.currentWorkspaceId());
       return res.json(decorated);
     });
 
