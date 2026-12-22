@@ -1,19 +1,24 @@
 # Troubleshooting
 
-Most problems show up in the startup capability check (the `🔎 Capability check:` block when you run `npm start`) or in the job's error in the dashboard. Start there.
+Start with `npm run sample`. If it produces a playable MP4, local rendering works. Check the startup capability summary and the failing job’s stage before changing provider settings.
 
 | Problem | Fix |
 | --- | --- |
+| `npm ci` fails, or SQLite reports a missing native binding | Use Node.js 22.13+ and reinstall with `npm ci`. Allow the pinned SQLite install script. If a prebuilt binary is unavailable, see the [SQLite build instructions](https://github.com/TryGhost/node-sqlite3#source-install). |
+| Linux reports `GLIBC_2.38` missing when loading `node_sqlite3.node` | The prebuilt Linux x64 binding needs glibc 2.38 or later. Use the [Docker image](../README.md#docker) based on Debian Trixie or [build SQLite from source](https://github.com/TryGhost/node-sqlite3#source-install) on your host. |
+| `npm run sample` cannot find FFmpeg | Install a build with libx264 and the xfade filter. Put `ffmpeg` on PATH or set `FFMPEG_PATH` to the executable. |
 | `Missing credentials for: an AI provider` | Configure any one text provider with `npm run walkthrough` or `npm run credentials:setup`. OpenAI isn't required. |
 | Google sign-in shows `Error 403: access_denied` | Add your Google account as a test user under **Google Auth Platform → Audience**. While the app is in Testing mode, Google expires the sign-in after 7 days. |
-| No video is produced, or it's marked simulated | Read the ✗ lines in the startup capability check. Make sure you ran `npx playwright install chromium` and that FFmpeg is available (`npm install` fetches it, or set `FFMPEG_PATH`). |
-| Images or thumbnails are missing | Image generation needs OpenAI, or Gemini with billing enabled. The content review panel shows the provider's exact error. |
+| The pipeline reports simulated video | Check the narration provider and FFmpeg. A text model alone can write the script. It needs a working voice for automatic assembly. A placeholder cannot be approved or exported as a video. |
+| There are no generated images | Check image model access and billing. Slides can use abstract backgrounds, and you can replace individual scenes. |
 | Narration failed (for example, ElevenLabs HTTP 400) | Check the key, its credits, and that `ELEVENLABS_VOICE_ID` is a voice in your account, then use **Regenerate narration only**. |
-| `Error loading sharp module` on Android/Termux | Update to the latest `master`, then run `rm -rf node_modules && npm install --cpu=wasm32`. |
+| A job is waiting at 25% | Choose **Overview → Review script** and approve the narration or cancel the job. The pause is intentional. |
+| The ZIP lacks changes or Shorts | Save edits in Details and render the Short drafts before downloading again. Check `manifest.json` for missing optional files. |
+| The MP4 downloads but the browser cannot preview it | Use an H.264-capable player. Chromium is only needed for development tests and screenshot capture. |
 | The publishing queue runs but nothing publishes | Approved videos publish at their scheduled time (default: the next day at 2 PM). |
 | YouTube API quota exceeded | Check quotas in Google Cloud Console and reduce posting frequency. |
 | Content generation failed | Check your keys and credits, the job's error in the dashboard, and `logs/`. |
-| The dashboard is unreachable from another device | It listens on `127.0.0.1` by default. Set `HOST=0.0.0.0` and an `API_KEY` in `.env`. See [environment variables](providers.md#environment-variables). |
+| The dashboard is unreachable from another device | The default listener is loopback. Keep channel data private and use access controls for remote use. See [environment variables](providers.md#environment-variables). |
 
 ## Debug logging
 

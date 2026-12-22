@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Render a [local storyboard](docs/features.md#local-storyboards) from the dashboard or CLI. `npm run sample` makes a real silent MP4. The CLI can also use your image and voice recording.
+- Pause for [script review](docs/features.md#review-a-script-before-production) before generating media. Review survives restarts, preserves pending sources and requires separate approval of the finished video.
+- Download a [review ZIP](docs/features.md#review-zip) containing media, available subtitles, rendered Shorts, suggested chapters and distribution copy. Choose **No captions** to omit subtitles and Short burn-in.
+- Fit the full title on local 1280 × 720 thumbnails. Compare layouts and color palettes without adding generic slogans.
+- Use measured narration for estimated cuts and captions. Preserve description line breaks during YouTube metadata normalization, addressing [the report from @vksmilestudio](https://github.com/darkzOGx/youtube-automation-agent/pull/107).
+- Apply the channel text model override to planning, writing, SEO and readiness. Fix command-line job completion, MCP calendar and pipeline queries, and channel-scoped media access.
+- **Upgrade requirement** — use Node.js 22.13+ and run `npm ci`. Sharp and FFmpeg render slides locally. Only dashboard development tests and screenshots require Playwright.
+
 ## v3.0.0 — 2026-12-04
 
 - Added a **Multi-Channel Command Center** (`ChannelWorkspaceManager`, `/api/workspaces/*`, `x-workspace-id` request/background-job routing via `AsyncLocalStorage`): physically isolated per-channel SQLite databases, owner-only (`0600`) credential and OAuth stores, asset directories, fail-closed approval/readiness/budget gates, and non-shared learning evidence

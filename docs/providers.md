@@ -1,41 +1,39 @@
 # AI providers
 
-Choose one text provider for planning and scripts. Add a working narration provider for a voiced MP4. The default renderer uses local Chromium and FFmpeg. You can add generated images, stock footage and generated clips independently.
+For AI production, choose one text provider for planning and scripts. Add a working narration provider for a voiced MP4. The default renderer uses Sharp and FFmpeg locally. To make a [storyboard](features.md#local-storyboards) from your own text or recording, skip provider setup. You can add generated images, stock footage and generated clips independently.
 
 [Text](#text) · [Local generation](#local-generation) · [Narration](#narration) · [Images](#images-and-stock-footage) · [Video](#video) · [Environment](#environment-variables)
 
 ## Text
 
-Use `npm run walkthrough` to save a preset. For a custom model on a fresh installation, set one provider key in `.env` and its model ID, then restart. Use `OPENAI_MODEL=gpt-6.3-astra` with OpenAI, `AI_MODEL=glm-5.4` with Z.ai or `AI_MODEL=MiniMax-M4` with MiniMax. Changing an ID leaves the provider and key unchanged.
+Use `npm run walkthrough` to save a preset. For an environment-only setup, configure one provider in `.env` and restart. Use a model available to your account that accepts the adapter’s requests. [App defaults and presets](../utils/ai-text-service.js) describe what the code requests. Provider access, quotas and pricing vary.
 
-**Catalog checked December 11, 2026.** Each row shows the credential or setting, the [app default](../utils/ai-text-service.js) and selected alternatives from provider catalogs. Some IDs are outside the walkthrough. Availability depends on your account and request format. The review did not include live generation tests.
-
-| Provider | Configuration and model IDs |
-| --- | --- |
-| [Google Gemini](https://aistudio.google.com/apikey) | `GEMINI_API_KEY` · Default `gemini-4-hydrogen`<br>[`gemini-4-carbon`, `gemini-4-neon`, `gemini-3.8-flash`, `gemini-3.5-flash-lite`](https://ai.google.dev/gemini-api/docs/models) |
-| [OpenAI](https://platform.openai.com/api-keys) | `OPENAI_API_KEY` · Default `gpt-6.2-sol`<br>[`gpt-6.3-astra`](https://developers.openai.com/api/docs/models/gpt-6.3-astra), [`gpt-6-luna`](https://developers.openai.com/api/docs/models) |
-| [OpenRouter](https://openrouter.ai/keys) | `OPENROUTER_API_KEY` · Default [`openai/gpt-6.2-sol`](https://openrouter.ai/openai/gpt-6.2-sol)<br>[Claude models](#claude-via-openrouter), [`z-ai/glm-5.4`](https://openrouter.ai/z-ai/glm-5.4), [`minimax/minimax-m4`](https://openrouter.ai/minimax/minimax-m4) |
-| [Moonshot Kimi](https://platform.kimi.ai/) | `MOONSHOT_API_KEY` · Default `kimi-k3.1-pro`<br>[`kimi-k3.1-pro-highspeed`, `kimi-k3`](https://platform.kimi.ai/docs/models.md) |
-| [Xiaomi MiMo](https://mimo.mi.com/) | `MIMO_API_KEY` · Default `mimo-v2.6-pro`<br>[`mimo-v2.6-flash`, `mimo-v2.6-pro-ultraspeed`](https://mimo.mi.com/docs/en-US/updates/model) |
-| [Z.ai GLM](https://z.ai/) | `GLM_API_KEY` · Default `glm-5.3`<br>[`glm-5.4`](https://docs.z.ai/guides/llm/glm-5.4), [`glm-5.3-flash`, `glm-5.3-flashx`](https://docs.z.ai/guides/vlm/glm-5.3-flash) |
-| [DeepSeek](https://platform.deepseek.com/api_keys) | `DEEPSEEK_API_KEY` · Default `deepseek-flash`<br>[`deepseek-v4-pro`](https://api-docs.deepseek.com/). The Flash alias currently serves V4.1-Flash-1017. |
-| [MiniMax](https://platform.minimax.io/) | `MINIMAX_TEXT_API_KEY` · Default `MiniMax-M3.1-Flash`<br>[`MiniMax-M4`](https://platform.minimax.io/docs/api-reference/text-openai-api). The separate `MINIMAX_API_KEY` configures H3 video. |
-| [Ollama](https://ollama.com/) | `OLLAMA_MODEL` · Default `llama3.3`<br>[`gemma4:e4b`](https://ollama.com/library/gemma4), [`qwen4:35b-a3b`](https://ollama.com/library/qwen4), [`llama4:scout`](https://ollama.com/library/llama4) |
-| Local server | `LOCAL_LLM_BASE_URL` · Default `local-model`<br>For LM Studio, vLLM or llama.cpp, set `LOCAL_LLM_MODEL` to your served ID. |
+| Text service | Credential or endpoint | Model selection in `.env` | App default |
+| --- | --- | --- | --- |
+| [Google Gemini](https://aistudio.google.com/apikey) | `GEMINI_API_KEY` | `GEMINI_MODEL` | `gemini-4-hydrogen` |
+| [OpenAI](https://platform.openai.com/api-keys) | `OPENAI_API_KEY` | `OPENAI_MODEL` | `gpt-6.2-sol` |
+| [OpenRouter](https://openrouter.ai/keys) | `OPENROUTER_API_KEY` | `AI_MODEL` with the provider prefix | `openai/gpt-6.2-sol` |
+| [Moonshot Kimi](https://platform.kimi.ai/) | `MOONSHOT_API_KEY` | `AI_MODEL` | `kimi-k3.1-pro` |
+| [Xiaomi MiMo](https://mimo.mi.com/) | `MIMO_API_KEY` | `AI_MODEL` | `mimo-v2.6-pro` |
+| [Z.ai GLM](https://z.ai/) | `GLM_API_KEY` | `AI_MODEL` | `glm-5.3` |
+| [DeepSeek](https://platform.deepseek.com/api_keys) | `DEEPSEEK_API_KEY` | `AI_MODEL` | `deepseek-flash` |
+| [MiniMax](https://platform.minimax.io/) | `MINIMAX_TEXT_API_KEY` | `AI_MODEL`. The separate `MINIMAX_API_KEY` configures video. | `MiniMax-M3.1-Flash` |
+| [Ollama](https://ollama.com/) | `OLLAMA_BASE_URL` | `OLLAMA_MODEL` | `llama3.3` |
+| LM Studio, vLLM or llama.cpp | `LOCAL_LLM_BASE_URL`, optionally `LOCAL_LLM_API_KEY` | `LOCAL_LLM_MODEL` | `local-model` |
 
 ### Claude via OpenRouter
 
-Use the provider prefix with [Anthropic’s current family](https://platform.claude.com/docs/en/models/overview). The walkthrough includes [`anthropic/claude-fable-5.2`](https://openrouter.ai/anthropic/claude-fable-5.2) and [`anthropic/claude-sonnet-5.5`](https://openrouter.ai/anthropic/claude-sonnet-5.5). For environment-only OpenRouter setup, `AI_MODEL` also accepts [`anthropic/claude-opus-5.5`](https://openrouter.ai/anthropic/claude-opus-5.5) or [`anthropic/claude-haiku-5.5`](https://openrouter.ai/anthropic/claude-haiku-5.5).
+Choose OpenRouter and set `AI_MODEL` to the full `anthropic/…` ID from the [OpenRouter catalog](https://openrouter.ai/models). Configure narration separately.
 
 ## Local generation
 
-For a fresh installation, install the [README prerequisites](../README.md#quick-start), start Ollama and pull a model that fits your hardware. For example, run `ollama pull gemma4:e4b`. Start a separate [Kokoro-compatible speech server](https://github.com/remsky/Kokoro-FastAPI) with an MP3-capable `/v1/audio/speech` endpoint.
+After the [quick start](../README.md#quick-start), start Ollama and pull a model that fits your hardware. For example, run `ollama pull qwen2.5:7b`. Start a separate [Kokoro-compatible speech server](https://github.com/remsky/Kokoro-FastAPI) with an MP3-capable `/v1/audio/speech` endpoint.
 
 Add these lines to `.env`, adjusting the URLs for your servers. Start the app with `npm start`.
 
 ```dotenv
 OLLAMA_BASE_URL=http://127.0.0.1:11434/v1
-OLLAMA_MODEL=gemma4:e4b
+OLLAMA_MODEL=qwen2.5:7b
 KOKORO_TTS_URL=http://127.0.0.1:8880/v1
 TTS_PROVIDER=local
 VIDEO_PROVIDER=slideshow
@@ -44,11 +42,13 @@ STOCK_BROLL_ENABLED=false
 
 For local text and media, leave hosted credentials and `EDGE_TTS_VOICE` unset in both the environment and saved configuration. `TTS_PROVIDER=local` changes the order of attempts and still permits cloud fallback. Slideshow mode can still request images from configured cloud providers. URL imports, YouTube features and online research require network access.
 
-**Docker Compose.** The `local` profile adds only Ollama. Set `OLLAMA_BASE_URL=http://ollama:11434/v1` and `OLLAMA_MODEL=gemma4:e4b`, and use a speech URL reachable from the app container. Start Ollama first, then pull the model and start the app.
+For LM Studio or vLLM, replace the two `OLLAMA_` lines with `LOCAL_LLM_BASE_URL=http://127.0.0.1:1234/v1` and `LOCAL_LLM_MODEL` set to your served model ID. The app sends chat completions and expects JSON content for strategy, scripts and metadata.
+
+**Docker Compose.** The `local` profile adds only Ollama. Set `OLLAMA_BASE_URL=http://ollama:11434/v1` and `OLLAMA_MODEL=qwen2.5:7b`, and use a speech URL reachable from the app container. Start Ollama first, then pull the model and start the app.
 
 ```bash
 docker compose --profile local up -d ollama
-docker compose --profile local exec ollama ollama pull gemma4:e4b
+docker compose --profile local exec ollama ollama pull qwen2.5:7b
 docker compose --profile local up -d --build youtube-agent
 ```
 
@@ -111,9 +111,9 @@ The walkthrough saves channel credentials and preferences. For manual configurat
 
 - With environment-only text setup, `OPENAI_MODEL`, `GEMINI_MODEL`, `OLLAMA_MODEL` and `LOCAL_LLM_MODEL` take precedence over `AI_MODEL` for their respective services. A saved provider and model can take precedence over the environment.
 - If you used the walkthrough, the saved text ID lives in the provider’s `model` field under `openai`, `gemini` or `aiProvider` in the workspace’s private credentials file. To change it outside the preset list, update just that field locally and restart. The default workspace uses `config/credentials.json`. Keep this file private.
-- **Channel setup → AI text model override** currently reaches localization only. Planning, scripts, SEO, engagement and the [readiness check](../utils/production-readiness-service.js) use the configured provider model. See the [dashboard model handling](../index.js) and [script writer](../agents/script-writer-agent.js).
+- **Channel setup → AI text model override** applies to planning, scripts, SEO, engagement, localization and the text [readiness check](../utils/production-readiness-service.js). It keeps the selected provider and credentials. Clear it to restore the configured model.
 - `TTS_PROVIDER`, `VIDEO_PROVIDER`, `VIDEO_CLIP_DURATION`, `VIDEO_MAX_GENERATED_SECONDS` and `VIDEO_MOTION_EFFECT` take priority over the corresponding dashboard settings. Leave them unset to manage those choices in **Channel setup**.
-- The default address is `127.0.0.1:3456`. Set `PORT` to change it. For network access, configure `HOST` and `API_KEY` and send the key as `x-api-key` on protected requests. See the [HTTP API](api.md).
+- The dashboard binds to `127.0.0.1:3456`. Set `PORT` to change it. Keep the app on a trusted network. `API_KEY` guards protected requests, but dashboard reads can expose private channel data. See the [HTTP API](api.md).
 
 ## Adding a provider
 

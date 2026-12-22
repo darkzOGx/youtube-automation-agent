@@ -6,6 +6,10 @@ The [README](../../README.md) shows the fictional Engineering Lab channel from `
 | :---: | :---: | :---: |
 | ![Engineering Lab review queue](../screenshots/studio-overview.png) | ![Channel strategy](../screenshots/studio-operator.png) | ![Concorde video preview](../screenshots/studio-review.png) |
 
+## Local storyboard sample
+
+[Download the silent MP4](https://github.com/darkzOGx/youtube-automation-agent/raw/refs/heads/master/assets/demo/storyboard.mp4) or [see the editor](../screenshots/studio-storyboard.png). Run `npm run sample` to recreate the 11-second landscape cut from [storyboard.txt](storyboard.txt) and [bridge.jpg](artwork/bridge.jpg). The example demonstrates local text layout, motion and crossfades. It uses one bundled illustration and no script or speech provider.
+
 ### Interface artwork
 
 | Mark | Channel avatar | First video | Empty queue |

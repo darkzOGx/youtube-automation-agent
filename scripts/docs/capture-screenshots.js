@@ -9,11 +9,11 @@ const { withDashboard } = require('../dashboard-preview');
 
 const output = path.join(__dirname, '../../assets/screenshots');
 
-async function save(page, name) {
+async function save(page, name, target = page) {
   await page.evaluate(() => Promise.all([...document.images]
     .filter(img => img.getClientRects().length)
     .map(img => img.decode().catch(() => {}))));
-  const png = await page.screenshot({ animations: 'disabled' });
+  const png = await target.screenshot({ animations: 'disabled' });
   const image = png.length > 400 * 1024
     ? await sharp(png).png({ compressionLevel: 9, palette: true, quality: 90 }).toBuffer()
     : png;
@@ -24,6 +24,28 @@ async function save(page, name) {
 withDashboard(async page => {
   await fs.mkdir(output, { recursive: true });
   await save(page, 'studio-overview.png');
+  if (!process.argv.includes('--live')) {
+    await page.setViewportSize({ width: 1440, height: 1080 });
+    await page.click('#generate-button');
+    await page.click('[aria-controls=storyboard-form]');
+    await page.click('#storyboard-form button');
+    await page.waitForSelector('#storyboard-download', { timeout: 60000 });
+    const preview = page.locator('#storyboard-preview');
+    await page.waitForFunction(() => {
+      const video = document.querySelector('#storyboard-preview');
+      return video.readyState >= 3 || Boolean(video.error);
+    });
+    if (await preview.evaluate(video => video.error)) {
+      console.warn('Storyboard screenshot skipped. Choose a PLAYWRIGHT_CHANNEL with H.264 playback.');
+    } else {
+      await preview.evaluate(video => video.play());
+      await page.waitForFunction(() => document.querySelector('#storyboard-preview').currentTime >= 0.7);
+      await preview.evaluate(video => video.pause());
+      await save(page, 'studio-storyboard.png', page.locator('#generate-dialog'));
+    }
+    await page.keyboard.press('Escape');
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
   await page.click('[data-view="operator"]');
   await save(page, 'studio-operator.png');
   await page.click('[data-view="pipeline"]');

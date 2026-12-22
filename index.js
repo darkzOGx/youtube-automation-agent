@@ -1,8 +1,7 @@
-require('dotenv').config();
+if (require.main === module) require('dotenv').config();
 
 const express = require('express');
 const path = require('path');
-const fs = require('fs').promises;
 const { AsyncLocalStorage } = require('async_hooks');
 const { Logger } = require('./utils/logger');
 const { Database } = require('./database/db');
@@ -30,7 +29,11 @@ const { AITextService } = require('./utils/ai-text-service');
 const { DiscoverabilityService } = require('./utils/discoverability-service');
 const { listRecipes, applyRecipeToGeneration } = require('./utils/channel-recipes');
 const { listCaptionStyles, isValidCaptionStyle } = require('./utils/kinetic-captions-service');
-const { SourceIngestService } = require('./utils/source-ingest-service');
+const { SourceIngestService, briefSources } = require('./utils/source-ingest-service');
+const { workspaceMedia } = require('./utils/workspace-media');
+const { prepareReviewArchive } = require('./utils/review-archive');
+const { reviewedScript } = require('./utils/script-review');
+const { withStoryboard } = require('./utils/storyboard');
 const { ExportPackService } = require('./utils/export-pack-service');
 const { RunReceiptService } = require('./utils/run-receipt-service');
 const { FeedSimulatorService } = require('./utils/feed-simulator-service');
@@ -115,6 +118,7 @@ class YouTubeAutomationAgent {
     this.sourceIngest = new SourceIngestService({ logger: this.logger });
     this.demoMode = Boolean(options.demoMode || process.env.DEMO_MODE === '1' || process.argv.includes('--demo'));
     this.demoAssetsDir = null;
+    this.oneShot = options.oneShot === true;
     this.dataRoot = options.dataRoot || path.join(__dirname, 'data');
     this.configRoot = options.configRoot || path.join(__dirname, 'config');
     this.sse = new SSEHub();
@@ -165,10 +169,10 @@ class YouTubeAutomationAgent {
 
   applyTextModelOverride(modelOverride) {
     const services = [
-      this.agents?.strategy?.aiText,
-      this.agents?.scriptWriter?.aiText,
-      this.agents?.seoOptimizer?.aiText,
-      this.engagement?.aiText,
+      this.agents?.strategy?.aiTextService,
+      this.agents?.scriptWriter?.aiTextService,
+      this.agents?.seoOptimizer?.aiTextService,
+      this.engagement?.aiTextService,
       this.localization?.aiTextService
     ].filter(Boolean);
     for (const svc of services) {
@@ -258,13 +262,19 @@ class YouTubeAutomationAgent {
         logger: this.logger,
         buildRuntime: (entry, paths) => this.buildWorkspaceRuntime(entry, paths)
       });
+      if (this.oneShot) {
+        await this.workspaces.loadRegistry();
+        this._rootContext = await this.workspaces.ensureRuntime('default');
+        this.isInitialized = true;
+        return true;
+      }
       await this.workspaces.initialize();
       this._rootContext = this.workspaces.getContext('default') || this._rootContext;
 
       if (this.setupRequired) {
         console.log(chalk.yellow('\n⚠️  No AI text provider configured yet.'));
         console.log(chalk.yellow('Run: npm run walkthrough  (or try the sandbox: npm run demo)'));
-        this.logger.warn('Dashboard started in setup mode; generation and publishing are disabled');
+        this.logger.warn('Local storyboards are available. AI production and publishing are disabled.');
       } else {
         if (this.localOnlyMode) {
           console.log(chalk.cyan('\n💡 Local Studio mode active — generating real MP4s locally without YouTube OAuth.'));
@@ -293,7 +303,7 @@ class YouTubeAutomationAgent {
       this.logger.info(`Initializing workspace "${entry.id}" (${paths.dbPath})...`);
       ctx.db = new Database({ dbPath: paths.dbPath });
       await ctx.db.initialize();
-      await ctx.db.markInterruptedJobs();
+      if (!this.oneShot) await ctx.db.markInterruptedJobs();
       ctx.recovery = new GenerationRecoveryService(ctx.db, {
         logger: this.logger,
         updateJobStage: (...args) => this.runInWorkspace(entry.id, () => this.updateJobStage(...args))
@@ -376,6 +386,7 @@ class YouTubeAutomationAgent {
         this.applyTextModelOverride(savedTextModel);
       }
 
+      if (this.oneShot) return ctx;
       ctx.scheduler = new DailyAutomation(ctx.agents, ctx.db, {
         generateContent: input => this.runInWorkspace(entry.id, () => this.queueScheduledContent(input)),
         engagement: ctx.engagement,
@@ -391,11 +402,11 @@ class YouTubeAutomationAgent {
   }
 
   async initializeAgents(dataDir = this.dataRoot) {
-    const hasYouTubeAuth = Boolean(this.credentials?.credentials?.youtube && this.credentials?.tokens?.youtube);
+    const hasYouTubeAuth = !this.oneShot && Boolean(this.credentials?.credentials?.youtube && this.credentials?.tokens?.youtube);
     this.agents = {
       strategy: new ContentStrategyAgent(this.db, this.credentials),
       scriptWriter: new ScriptWriterAgent(this.db, this.credentials),
-      thumbnailDesigner: new ThumbnailDesignerAgent(this.db, this.credentials),
+      thumbnailDesigner: new ThumbnailDesignerAgent(this.db, this.credentials, { dataRoot: dataDir }),
       seoOptimizer: new SEOOptimizerAgent(this.db, this.credentials),
       production: new ProductionManagementAgent(this.db, this.credentials, { dataRoot: dataDir }),
       ...(hasYouTubeAuth ? {
@@ -540,7 +551,7 @@ class YouTubeAutomationAgent {
       if (typeof body.strategyContext !== 'object' || Array.isArray(body.strategyContext)) {
         return { valid: false, status: 400, error: 'strategyContext must be an object' };
       }
-      const limits = { angle: 500, rationale: 1000, audience: 500, objective: 1000, valueProposition: 1000, constraints: 2000, pillar: 100, sourceUrl: 500, sourceTitle: 250, sourceSummary: 1500, recipeId: 60, recipeName: 120 };
+      const limits = { angle: 500, rationale: 1000, audience: 500, objective: 1000, valueProposition: 1000, constraints: 2000, pillar: 100, sourceUrl: 2048, sourceTitle: 250, sourceSummary: 1500, recipeId: 60, recipeName: 120 };
       value.strategyContext = {};
       for (const [key, max] of Object.entries(limits)) {
         if (body.strategyContext[key] === undefined || body.strategyContext[key] === null) continue;
@@ -549,11 +560,23 @@ class YouTubeAutomationAgent {
         }
         value.strategyContext[key] = body.strategyContext[key].trim();
       }
+      try {
+        const sources = briefSources(body.strategyContext);
+        if (sources.length) value.strategyContext.researchSources = sources;
+        if (body.strategyContext.sourceKeyPoints) value.strategyContext.sourceKeyPoints = body.strategyContext.sourceKeyPoints;
+      } catch (error) {
+        return { valid: false, status: 400, error: error.message };
+      }
     }
+
+    if (body.reviewScript !== undefined && typeof body.reviewScript !== 'boolean') {
+      return { valid: false, status: 400, error: 'reviewScript must be a boolean' };
+    }
+    if (body.reviewScript) value.reviewScript = true;
 
     if (body.captionStyle !== undefined && body.captionStyle !== null && body.captionStyle !== '') {
       if (!isValidCaptionStyle(body.captionStyle)) {
-        return { valid: false, status: 400, error: 'captionStyle must be kinetic-pop, karaoke-bold, clean-bottom, or classic-srt' };
+        return { valid: false, status: 400, error: 'captionStyle must be none, kinetic-pop, karaoke-bold, clean-bottom, or classic-srt' };
       }
       value.captionStyle = body.captionStyle;
     }
@@ -719,12 +742,10 @@ class YouTubeAutomationAgent {
         if (this.setupRequired) {
           return res.status(503).json({ success: false, error: 'Finish setup with npm run walkthrough before generating content' });
         }
-        const validation = this.validateGenerateRequestBody(req.body);
-        if (!validation.valid) {
-          return res.status(validation.status).json({ success: false, error: validation.error });
+        if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+          return res.status(400).json({ success: false, error: 'Request body must be a JSON object' });
         }
-
-        const result = await this.startGenerationJob({ ...validation.value, source: 'manual' });
+        const result = await this.startGenerationJob({ ...req.body, source: 'manual' });
         res.status(202).json({ success: true, result });
       } catch (error) {
         res.status(error.status || 500).json({ success: false, error: error.message });
@@ -799,6 +820,25 @@ class YouTubeAutomationAgent {
 
   setupOperatorAPI() {
     const protect = this.requireAPIKey();
+    let renderingStoryboard = false;
+    this.app.post('/api/storyboard', protect, async (req, res) => {
+      if (!req.is('application/json')) return res.status(415).json({ error: 'Send a JSON storyboard' });
+      if (renderingStoryboard) return res.status(429).json({ error: 'A storyboard is already rendering. Try again in a moment.' });
+      renderingStoryboard = true;
+      const controller = new AbortController();
+      res.once('close', () => controller.abort());
+      try {
+        await withStoryboard(req.body, file => new Promise((resolve, reject) => {
+          res.download(file, 'storyboard.mp4', error => error ? reject(error) : resolve());
+        }), { signal: controller.signal });
+      } catch (error) {
+        if (res.headersSent || res.destroyed) return;
+        res.status(error.status || 500).json({ error: error.status ? error.message : 'Could not render the storyboard. Check FFmpeg and available disk space.' });
+      } finally {
+        renderingStoryboard = false;
+      }
+    });
+
 
     this.app.get('/api/events', (req, res) => {
       const wsId = req.query.workspace ? String(req.query.workspace) : (this.currentWorkspaceId?.() || 'default');
@@ -809,7 +849,7 @@ class YouTubeAutomationAgent {
       try {
         const [stats, jobs, pipeline, schedule, events, notifications, profile, settings, ideas, analytics, learning, activation, channelStrategy, operatorRuns, readiness, engagement, experiments, opportunities] = await Promise.all([
           this.db.getStats(),
-          this.db.listGenerationJobs(20),
+          this.db.listGenerationJobs(20, true),
           this.db.getPipelineOverview(50),
           this.db.getUpcomingSchedule(30),
           this.db.getRecentAutomationEvents(20),
@@ -875,11 +915,11 @@ class YouTubeAutomationAgent {
             agents: Object.keys(this.agents),
             autonomousRunning: Boolean(await this.db.getActiveOperatorRun()),
             videoProviders: this.agents.production?.aiVideoGenerator?.mediaGeneration?.listProviders() || [],
-            ttsProviders: (this.agents.production?.aiVideoGenerator || new AIVideoGenerator(this.credentials?.credentials || {}, { db: this.db })).listTTSProviders(),
+            ttsProviders: (this.agents.production?.aiVideoGenerator || new AIVideoGenerator(this.credentials || {}, { db: this.db })).listTTSProviders(),
             textProvider: {
-              provider: this.agents.strategy?.aiText?.providerName || null,
-              model: this.agents.strategy?.aiText?.model || null,
-              defaultModel: this.agents.strategy?.aiText?.defaultModel || null
+              provider: this.agents.strategy?.aiTextService?.providerName || null,
+              model: this.agents.strategy?.aiTextService?.model || null,
+              defaultModel: this.agents.strategy?.aiTextService?.defaultModel || null
             },
             stockBrollAvailable: Boolean(
               this.credentials?.credentials?.pexels?.apiKey || process.env.PEXELS_API_KEY ||
@@ -900,6 +940,15 @@ class YouTubeAutomationAgent {
       job.mediaTasks = await this.db.listMediaGenerationTasks(job.id);
       job.resumeFrom = this.recovery?.resumePoint(job.checkpoints);
       return res.json(job);
+    });
+
+    this.app.post('/api/jobs/:jobId/approve-script', protect, async (req, res) => {
+      try {
+        const result = await this.resumeGenerationJob(req.params.jobId, { review: req.body || {} });
+        return res.status(202).json({ success: true, result });
+      } catch (error) {
+        return res.status(error.status || 400).json({ error: error.message });
+      }
     });
 
     this.app.post('/api/jobs/:jobId/resume', protect, async (req, res) => {
@@ -932,6 +981,15 @@ class YouTubeAutomationAgent {
     this.app.post('/api/jobs/:jobId/cancel', protect, async (req, res) => {
       const job = await this.db.getGenerationJob(req.params.jobId);
       if (!job) return res.status(404).json({ error: 'Job not found' });
+      if (job.status === 'awaiting_script') {
+        try {
+          await this.db.claimScriptReview(job.id, job.details.reviewId, 'cancelled');
+          this.emitEvent('job_updated', { jobId: job.id, status: 'cancelled' });
+          return res.json({ success: true, result: await this.db.getGenerationJob(job.id) });
+        } catch (error) {
+          return res.status(error.status || 400).json({ error: error.message });
+        }
+      }
       if (!['queued', 'running'].includes(job.status)) {
         return res.status(409).json({ error: 'Only queued or running jobs can be cancelled' });
       }
@@ -1049,10 +1107,8 @@ class YouTubeAutomationAgent {
         if (!clip || clip.productionId !== req.params.productionId) return res.status(404).json({ error: 'Short asset not found' });
         const filePath = req.params.kind === 'video' ? clip.outputPath : req.params.kind === 'captions' ? clip.captionsPath : null;
         if (!filePath) return res.status(404).json({ error: 'Short asset not found' });
-        const resolved = path.resolve(filePath);
-        const shortsRoot = path.resolve(__dirname, 'data', 'shorts');
-        if (!resolved.startsWith(`${shortsRoot}${path.sep}`)) return res.status(403).json({ error: 'Short asset path is not allowed' });
-        await fs.access(resolved);
+        const root = this._currentContext().paths?.dataDir || this.dataRoot;
+        const resolved = await workspaceMedia(filePath, root);
         return res.sendFile(resolved);
       } catch (_error) {
         return res.status(404).json({ error: 'Short asset not found' });
@@ -1121,10 +1177,8 @@ class YouTubeAutomationAgent {
       try {
         const scene = await this.db.getProductionScene(req.params.productionId, req.params.sceneId);
         if (!scene?.assetPath) return res.status(404).json({ error: 'Scene asset not found' });
-        const resolved = path.resolve(scene.assetPath);
-        const dataRoot = path.resolve(__dirname, 'data');
-        if (!resolved.startsWith(`${dataRoot}${path.sep}`)) return res.status(403).json({ error: 'Scene asset path is not allowed' });
-        await fs.access(resolved);
+        const root = this._currentContext().paths?.dataDir || this.dataRoot;
+        const resolved = await workspaceMedia(scene.assetPath, root);
         return res.sendFile(resolved);
       } catch (_error) {
         return res.status(404).json({ error: 'Scene asset not found' });
@@ -1182,6 +1236,13 @@ class YouTubeAutomationAgent {
         topic: bundle.strategy.topic || bundle.editorData.title || null,
         style: bundle.strategy.requestedStyle || bundle.strategy.contentType || null,
         length: bundle.strategy.requestedLengthKey || 'medium',
+        reviewScript: Boolean(bundle.script.metadata?.mediaApprovedAt),
+        captionStyle: bundle.assets.captions?.disabled ? 'none' : bundle.assets.captions?.shortStyle,
+        motionEffect: bundle.assets.finalVideo?.provider?.motionEffect,
+        strategyContext: {
+          researchSources: bundle.strategy.researchSources || [],
+          sourceKeyPoints: bundle.strategy.sourceKeyPoints || []
+        },
         source: 'retry'
       });
       return res.status(202).json({ success: true, result: job });
@@ -1203,17 +1264,8 @@ class YouTubeAutomationAgent {
           : null;
         const filePath = allowed[req.params.kind] || experimentPath;
         if (!filePath) return res.status(404).json({ error: 'Asset not found' });
-        const resolved = path.resolve(filePath);
-        const dataRoot = path.resolve(__dirname, 'data');
-        const experimentRoot = path.resolve(__dirname, 'uploads', 'thumbnails');
-        const allowedRoots = [dataRoot, experimentRoot];
-        if (this.demoMode && this.demoAssetsDir) {
-          allowedRoots.push(path.resolve(this.demoAssetsDir));
-        }
-        const allowedPath = allowedRoots
-          .some(root => resolved.startsWith(`${root}${path.sep}`));
-        if (!allowedPath) return res.status(403).json({ error: 'Asset path is not allowed' });
-        await fs.access(resolved);
+        const root = this._currentContext().paths?.dataDir || this.dataRoot;
+        const resolved = await workspaceMedia(filePath, root, { legacyThumbnail: !!experimentPath || req.params.kind === 'thumbnail' });
         return res.sendFile(resolved);
       } catch (_error) {
         return res.status(404).json({ error: 'Asset not found' });
@@ -1830,6 +1882,17 @@ class YouTubeAutomationAgent {
     });
 
     // ── Multi-Platform Distribution Export Pack ───────────────────────────
+    this.app.post('/api/content/:productionId/review.zip', protect, async (req, res) => {
+      try {
+        const write = await prepareReviewArchive(this.exportPack, req.params.productionId);
+        res.attachment('review.zip').set('Cache-Control', 'no-store');
+        await write(res);
+      } catch (error) {
+        if (res.headersSent || res.destroyed) return;
+        res.status(error.status || 500).json({ error: error.status ? error.message : 'Could not build the review archive.' });
+      }
+    });
+
     this.app.get('/api/content/:productionId/export-pack', async (req, res) => {
       try {
         if (!this.exportPack) return res.status(503).json({ success: false, error: 'Export pack service is not initialized' });
@@ -1951,7 +2014,12 @@ class YouTubeAutomationAgent {
       error.status = 404;
       throw error;
     }
-    if (!['failed', 'interrupted'].includes(job.status)) {
+    if (options.review) {
+      if (job.status !== 'awaiting_script' || !job.details.reviewScript || !job.details.reviewId ||
+          job.details.reviewId !== options.review.reviewId) {
+        throw Object.assign(new Error('This script is no longer awaiting that review.'), { status: 409 });
+      }
+    } else if (!['failed', 'interrupted'].includes(job.status)) {
       const error = new Error('Only failed or interrupted generation jobs can be resumed');
       error.status = 409;
       throw error;
@@ -1978,11 +2046,28 @@ class YouTubeAutomationAgent {
       error.status = 400;
       throw error;
     }
+    if (options.review) {
+      const checkpoint = checkpoints.find(item => item.stage === 'script');
+      if (resumeFrom !== 'thumbnail' || !checkpoint?.artifact) {
+        throw Object.assign(new Error('This job has no complete script to review.'), { status: 409 });
+      }
+      const artifact = reviewedScript(checkpoint.artifact, options.review, this.agents.scriptWriter);
+      await this.db.claimScriptReview(job.id, options.review.reviewId, 'queued');
+      try {
+        await this.db.saveGenerationCheckpoint(job.id, 'script', { artifact });
+      } catch (error) {
+        await this.db.updateGenerationJob(job.id, { status: 'interrupted', error: 'Script save failed. Resume to review again.' });
+        throw error;
+      }
+    }
     if (options.stage) await this.recovery.resetFrom(job.id, resumeFrom);
     const input = {
       topic: job.topic,
       style: job.style,
       length: job.length || 'medium',
+      reviewScript: job.details?.reviewScript,
+      captionStyle: job.details?.captionStyle,
+      motionEffect: job.details?.motionEffect,
       strategyContext: job.details?.strategyContext || {}
     };
     const updated = await this.db.updateGenerationJob(job.id, {
@@ -2036,9 +2121,18 @@ class YouTubeAutomationAgent {
       const result = await this.generateContent(input.topic, input.style, input.length, {
         jobId,
         strategyContext: input.strategyContext,
+        reviewScript: input.reviewScript,
         captionStyle: input.captionStyle,
         motionEffect: input.motionEffect
       });
+      if (result.awaitingScript) {
+        await this.updateJobStage(jobId, 'script', 25);
+        await this.db.updateGenerationJob(jobId, {
+          status: 'awaiting_script', title: result.title, details: { reviewId: crypto.randomUUID() }
+        });
+        this.emitEvent('job_updated', { jobId, status: 'awaiting_script', stage: 'script' });
+        return result;
+      }
       await this.db.updateGenerationJob(jobId, {
         status: 'completed',
         stage: result.reviewStatus === 'approved' ? 'scheduled' : result.reviewStatus,
@@ -2113,6 +2207,7 @@ class YouTubeAutomationAgent {
       generated.channelConstraints = strategyContext.constraints || null;
       generated.contentPillar = strategyContext.pillar || null;
       generated.callToAction = profile.call_to_action || null;
+      generated.sourceKeyPoints = strategyContext.sourceKeyPoints || [];
       generated.researchSources = Array.isArray(strategyContext.researchSources)
         ? strategyContext.researchSources
         : [];
@@ -2128,6 +2223,10 @@ class YouTubeAutomationAgent {
       () => this.agents.scriptWriter.generateScript(strategy)
     );
     this.logger.info(`Script generated: ${script.title}`);
+
+    if (options.reviewScript && !script.metadata?.mediaApprovedAt) {
+      return { awaitingScript: true, title: script.title };
+    }
 
     // Step 3: Thumbnail Design
     const thumbnail = await this.runGenerationStage(
@@ -2176,7 +2275,7 @@ class YouTubeAutomationAgent {
 
     // Step 6: Quality and approval gate
     return this.runGenerationStage(jobId, 'quality_review', 90, async () => {
-      const approvalRequired = await this.db.getSetting('approval_required') !== 'false';
+      const approvalRequired = options.reviewScript || !this.agents.publishing || await this.db.getSetting('approval_required') !== 'false';
       const packagingExperiment = approvalRequired
         ? await this.preparePackagingExperiment(thumbnail, productionData, seoData, script)
         : null;
@@ -2512,7 +2611,7 @@ class YouTubeAutomationAgent {
       if (this.demoMode) {
         console.log(chalk.magenta('\n🧪 Interactive Demo Sandbox active — isolated temp database; YouTube publishing is disabled.'));
       } else if (this.setupRequired) {
-        console.log(chalk.yellow('\n⚙️  Setup is required. The dashboard is available; run npm run walkthrough to enable generation (or npm run demo to explore).'));
+        console.log(chalk.yellow('\n⚙️  Open Create video for a local storyboard. Run npm run walkthrough to set up AI production.'));
       } else if (this.localOnlyMode) {
         console.log(chalk.cyan('\n🎬 Local Studio mode active — create real MP4s, Shorts, Export Packs, and Dubs locally without YouTube OAuth.'));
       } else {

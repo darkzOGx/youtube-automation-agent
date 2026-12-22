@@ -54,6 +54,11 @@ async function api(url, options = {}, retry = true) {
     }
   });
   if (response.status === 401 && retry && requestApiKey() !== null) return api(url, options, false);
+  if (response.ok && options.saveTo) {
+    await response.body.pipeTo(await options.saveTo.createWritable());
+    return;
+  }
+  if (response.ok && options.download) return response.blob();
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const error = new Error(data.error || response.statusText || 'Request failed');
@@ -157,7 +162,7 @@ function renderDashboard() {
   const state = ui.state;
   const reviews = state.pipeline.filter(needsReview);
   const scheduled = state.schedule.filter(item => item.status === 'scheduled');
-  const actionableJobs = state.jobs.filter(job => ['queued', 'running', 'failed', 'interrupted'].includes(job.status));
+  const actionableJobs = state.jobs.filter(job => ['queued', 'running', 'failed', 'interrupted', 'awaiting_script'].includes(job.status));
 
   const { demoMode, localOnlyMode, setupRequired, automationPaused, initialized, agents, version } = state.system;
   const channel = state.profile?.channel_name || state.portfolio?.channels?.find(ch => ch.id === state.workspaceId)?.name || 'Your channel';
@@ -178,22 +183,22 @@ function renderDashboard() {
   $('#setup-banner').classList.toggle('hidden', !setupRequired);
   $('.console-version').textContent = version ? `v${version}` : '';
   $('#system-label').textContent = demoMode ? 'Demo mode'
-    : setupRequired ? 'Setup required'
+    : setupRequired ? 'Storyboard mode'
       : localOnlyMode ? 'Local studio'
         : automationPaused ? 'Automation paused' : `${agents.length} agents online`;
   $('#system-note').textContent = demoMode ? 'Sample data · Publishing off'
-    : setupRequired ? 'Generation disabled'
+    : setupRequired ? 'AI production off'
       : localOnlyMode ? 'YouTube disconnected'
         : state.settings?.approval_required === 'false' ? 'Manual approval off' : 'Manual approval required';
   $('#system-dot').classList.toggle('online', demoMode || (initialized && !automationPaused && !setupRequired));
   $('#automation-toggle').textContent = automationPaused ? 'Resume automation' : 'Pause automation';
   $('#automation-toggle').disabled = setupRequired || demoMode;
-  $('#generate-button').disabled = setupRequired;
-  $('#generate-button').title = setupRequired ? 'Complete setup to create videos' : demoMode ? 'Preview video creation' : 'Create video';
+  $('#generate-button').disabled = false;
+  $('#generate-button').title = setupRequired ? 'Create a local storyboard' : demoMode ? 'Preview video creation' : 'Create video';
   $('#generate-form [type="submit"]').disabled = demoMode || setupRequired;
   $('#ingest-url-button').disabled = demoMode || setupRequired;
-  $('#generation-note').textContent = demoMode
-    ? 'Demo preview. Import and generation are disabled. Run npm run walkthrough to configure your own channel.'
+  $('#generation-note').textContent = (demoMode || setupRequired)
+    ? 'Use Local storyboard to render without keys. For AI production, run npm run walkthrough and npm start.'
     : 'Follow progress in Overview. You can cancel between stages.';
   renderViewContext();
   $('#review-badge').textContent = reviews.length;
@@ -212,7 +217,7 @@ function renderDashboard() {
   $('#stat-opportunities').textContent = pendingOpps.length;
   const issues = reviews.filter(item => item.review_status === 'needs_attention').length;
   $('#stat-review-note').textContent = issues ? `${issues} flagged` : 'Recent videos';
-  $('#job-count').textContent = actionableJobs.length ? `${actionableJobs.length} active or stalled` : state.jobs.length ? 'Recent' : '';
+  $('#job-count').textContent = actionableJobs.length ? `${actionableJobs.length} open` : state.jobs.length ? 'Recent' : '';
 
   renderReviews(reviews);
   renderWorkspaceSwitcher(state.portfolio, state.workspaceId || 'default');
@@ -334,7 +339,7 @@ function renderJobs(jobs) {
     return;
   }
   const stages = ['strategy', 'script', 'thumbnail', 'seo', 'production', 'quality_review'];
-  container.innerHTML = jobs.slice(0, 6).map(job => {
+  container.innerHTML = jobs.filter((job, i) => i < 6 || job.status === 'awaiting_script').map(job => {
     const checkpoints = Array.isArray(job.checkpoints) ? job.checkpoints : [];
     const completed = new Set(checkpoints.filter(item => item.status === 'completed').map(item => item.stage));
     const mediaTasks = Array.isArray(job.mediaTasks) ? job.mediaTasks : [];
@@ -354,6 +359,7 @@ function renderJobs(jobs) {
       </div>
       <time>${timeAgo(job.updated_at)}</time>
       ${['queued', 'running'].includes(job.status) ? `<button class="text-button" data-cancel-job="${escapeHTML(job.id)}">Cancel</button>` : ''}
+      ${job.status === 'awaiting_script' ? '<div class="job-recovery"><button class="button secondary small" data-review-script="' + escapeHTML(job.id) + '">Review script</button><button class="text-button" data-cancel-job="' + escapeHTML(job.id) + '">Cancel</button></div>' : ''}
       ${recoverable ? `<div class="job-recovery"><select data-resume-stage-for="${escapeHTML(job.id)}" aria-label="Stage to resume from">${stages.map(stage => `<option value="${stage}" ${stage === resumeFrom ? 'selected' : ''}>${escapeHTML(label(stage))}</option>`).join('')}</select><button class="button secondary small" data-resume-job="${escapeHTML(job.id)}">Resume</button></div>` : ''}
     </article>`;
   }).join('');
@@ -1327,7 +1333,7 @@ function renderSceneEditor(item, canReview = true) {
             <div class="scene-identity">
               <div class="scene-status-row">${statusChip(scene.status)} ${statusChip(`narration_${scene.narrationStatus || 'unavailable'}`)}<span>r${scene.revision}</span></div>
               <label><span>Scene label</span><input data-scene-field="label" maxlength="120" value="${escapeHTML(scene.label)}" ${disabled ? 'disabled' : ''}></label>
-              <label><span>Duration</span><input data-scene-field="duration" type="number" min="2" max="600" step="0.5" value="${escapeHTML(scene.duration)}" ${disabled ? 'disabled' : ''}></label>
+              <label><span>Duration</span><input data-scene-field="duration" type="number" min="0.1" max="600" step="0.001" value="${escapeHTML(scene.duration)}" ${disabled ? 'disabled' : ''}></label>
             </div>
           </div>
           <label><span>Narration</span><textarea data-scene-field="scriptText" rows="4" maxlength="10000" ${disabled ? 'disabled' : ''}>${escapeHTML(scene.scriptText)}</textarea></label>
@@ -1461,6 +1467,7 @@ async function openContent(productionId) {
     const canReview = item.schedule?.status !== 'published';
     const evidenceLocked = item.review_status === 'approved' || Boolean(item.schedule);
     const demo = ui.state?.system?.demoMode;
+    const disconnected = ui.state?.system?.localOnlyMode || ui.state?.system?.setupRequired;
     // Without the scene worker, a still can share the thumbnail's existing asset URL.
     for (const scene of item.scenes || []) {
       if (!scene.assetUrl && scene.assetType === 'image' && scene.assetPath && scene.assetPath === item.assets?.thumbnail?.path) {
@@ -1509,7 +1516,7 @@ async function openContent(productionId) {
             <button type="button" class="button danger" data-reject-content="${escapeHTML(item.id)}">Reject</button>
             <button type="button" class="button ghost" data-retry-content="${escapeHTML(item.id)}" ${demo ? 'disabled' : ''}>Regenerate</button>
             <button type="button" class="button secondary" data-save-content="${escapeHTML(item.id)}">Save draft</button>
-            ${item.schedule ? '' : `<button type="button" class="button primary" data-approve-content="${escapeHTML(item.id)}" ${demo ? 'disabled' : ''}>Approve &amp; schedule</button>`}
+            ${item.schedule ? '' : `<button type="button" class="button primary" data-approve-content="${escapeHTML(item.id)}" ${demo || disconnected ? 'disabled' : ''}>Approve &amp; schedule</button>`}
           ` : `<a class="button secondary" href="${escapeHTML(item.schedule?.youtube_url || '#')}" target="_blank" rel="noopener">Open on YouTube</a>`}
         </footer>`;
 
@@ -1750,6 +1757,9 @@ document.addEventListener('click', async event => {
 
   const open = event.target.closest('[data-open-content]');
   if (open) return openContent(open.dataset.openContent);
+
+  const review = event.target.closest('[data-review-script]');
+  if (review) return openScriptReview(review.dataset.reviewScript);
 
   const cancel = event.target.closest('[data-cancel-job]');
   if (cancel && confirm('Cancel this generation job after its current stage?')) {
@@ -2000,7 +2010,9 @@ document.addEventListener('click', async event => {
       const estimate = await api(`/api/content/${encodeURIComponent(productionId)}/scenes/${encodeURIComponent(sceneId)}/estimate`);
       const message = estimate.paid
         ? `Regenerate only this scene with ${estimate.provider} (${estimate.generatedSeconds}s). This consumes provider credits; the provider invoice is authoritative. Continue?`
-        : 'Regenerate only this scene with the configured image provider? A live image request may consume provider credits. Continue?';
+        : estimate.localSlide
+          ? 'Recreate the local slide from the label and narration? If the narration changed, this also requests a new voice track and may use provider credits.'
+          : 'Regenerate this scene? Image and narration requests may consume provider credits.';
       if (!confirm(message)) return;
       await api(`/api/content/${encodeURIComponent(productionId)}/scenes/${encodeURIComponent(sceneId)}/regenerate`, {
         method: 'POST', body: JSON.stringify({ confirmPaid: estimate.paid })
@@ -2168,6 +2180,122 @@ document.addEventListener('change', event => {
   }
 });
 
+function updateScriptLength() {
+  const words = $$('#script-form textarea').map(node => node.value.trim()).join(' ').split(/\s+/).filter(Boolean).length;
+  const seconds = Math.round(words * 60 / 140);
+  $('#script-length').textContent = words + ' words · about ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+}
+
+function openScriptReview(id) {
+  const job = ui.state.jobs.find(item => item.id === id);
+  const script = job?.checkpoints?.find(item => item.stage === 'script')?.artifact;
+  if (!script || job.status !== 'awaiting_script') return showToast('Refresh Overview to see the current script.', 'error');
+  const form = $('#script-form');
+  form.dataset.jobId = id;
+  form.dataset.reviewId = job.details.reviewId;
+  form.elements.title.value = script.title;
+  form.elements.hook.value = script.hook.text;
+  form.elements.introduction.value = script.introduction?.topicIntro || '';
+  form.elements.conclusion.value = script.conclusion?.finalThought || '';
+  form.elements.cta.value = script.callToAction?.subscribe || '';
+  $('#script-sections').innerHTML = script.mainContent.sections.map((section, i) =>
+    '<section><label><span>Section ' + (i + 1) + '</span><input required maxlength="200" value="' + escapeHTML(section.title) + '"></label>' +
+    '<label><span>Narration</span><textarea required maxlength="8000" rows="5">' + escapeHTML(section.content.join(' ')) + '</textarea></label></section>'
+  ).join('');
+  const sources = job.details.strategyContext?.researchSources || [];
+  const claims = script.claims || [];
+  $('#script-sources').hidden = !sources.length && !claims.length;
+  $('#script-sources div').innerHTML = sources.map(source => '<p>' + escapeHTML(source.title) + ' · ' + escapeHTML(source.url) + '</p>').join('') +
+    claims.map(claim => '<p>Check · ' + escapeHTML(claim.text) + '</p>').join('');
+  updateScriptLength();
+  $('#script-dialog').showModal();
+  $('#script-dialog').scrollTop = 0;
+}
+
+$('#script-form').addEventListener('input', updateScriptLength);
+$('#script-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const submit = form.querySelector('[type=submit]');
+  if (submit.disabled) return;
+  const payload = {
+    ...Object.fromEntries(new FormData(form)),
+    reviewId: form.dataset.reviewId,
+    sections: $$('#script-sections section').map(section => ({
+      title: section.querySelector('input').value, content: section.querySelector('textarea').value
+    }))
+  };
+  submit.disabled = true;
+  try {
+    await mutate('/api/jobs/' + encodeURIComponent(form.dataset.jobId) + '/approve-script', 'POST', payload, 'Script approved. Rendering started.');
+    $('#script-dialog').close();
+  } catch (_error) { /* toast already shown */ }
+  finally { submit.disabled = false; }
+});
+
+const storyboard = $('#storyboard-form');
+const preview = $('#storyboard-preview');
+const download = $('#storyboard-download');
+let renderController;
+
+function resetStoryboardPreview() {
+  renderController?.abort();
+  renderController = null;
+  preview.pause();
+  if (download.hasAttribute('href')) URL.revokeObjectURL(download.href);
+  download.removeAttribute('href');
+  preview.removeAttribute('src');
+  preview.load();
+  preview.classList.add('hidden');
+  download.classList.add('hidden');
+  $('#storyboard-status').textContent = '';
+  storyboard.querySelector('button').classList.remove('hidden');
+  storyboard.querySelector('button').disabled = false;
+}
+
+function setCreationMode(id) {
+  for (const button of $$('.creation-modes button')) {
+    const formId = button.getAttribute('aria-controls');
+    button.setAttribute('aria-pressed', String(id === formId));
+    document.getElementById(formId).classList.toggle('hidden', id !== formId);
+  }
+  if (id !== storyboard.id) preview.pause();
+}
+
+for (const button of $$('.creation-modes button')) {
+  button.addEventListener('click', () => setCreationMode(button.getAttribute('aria-controls')));
+}
+$('#start-storyboard').addEventListener('click', () => $('#generate-button').click());
+$('#generate-dialog').addEventListener('close', resetStoryboardPreview);
+storyboard.addEventListener('input', resetStoryboardPreview);
+storyboard.addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = storyboard.querySelector('button');
+  if (button.disabled) return;
+  const controller = new AbortController();
+  renderController = controller;
+  button.disabled = true;
+  const status = $('#storyboard-status');
+  status.textContent = 'Rendering locally…';
+  try {
+    const blob = await api('/api/storyboard', {
+      method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(storyboard))),
+      signal: controller.signal, download: true
+    });
+    if (controller.signal.aborted) return;
+    preview.src = download.href = URL.createObjectURL(blob);
+    preview.classList.remove('hidden');
+    download.classList.remove('hidden');
+    button.classList.add('hidden');
+    status.textContent = 'Ready · ' + (blob.size / 1048576).toFixed(1) + ' MB';
+    if (!storyboard.classList.contains('hidden')) download.focus();
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    button.disabled = false;
+    status.textContent = error.message;
+  }
+});
+
 $('#generate-button').addEventListener('click', () => {
   const form = $('#generate-form');
   const settings = ui.state?.settings || {};
@@ -2177,6 +2305,7 @@ $('#generate-button').addEventListener('click', () => {
   if (!form.dataset.dirty && settings.video_motion_effect) {
     form.elements.motionEffect.value = settings.video_motion_effect;
   }
+  setCreationMode(ui.state?.system.setupRequired ? 'storyboard-form' : 'generate-form');
   $('#generate-dialog').showModal();
 });
 $('#add-idea-button').addEventListener('click', () => $('#idea-dialog').showModal());
@@ -2301,6 +2430,7 @@ $('#generate-form').addEventListener('submit', async event => {
     topic: values.topic.trim() || null,
     style: values.style || null,
     length: values.length || 'medium',
+    reviewScript: values.reviewScript === 'on',
     captionStyle: values.captionStyle || undefined,
     motionEffect: values.motionEffect || undefined,
     recipeId: values.recipeId || undefined,
@@ -2464,8 +2594,11 @@ function renderRunReceiptPanel(item) {
 function renderExportPackPanel(item) {
   return `<section class="studio-panel">
     <div class="panel-heading">
-      <div><p class="eyebrow">MULTI-PLATFORM EXPORT PACK</p><h3>YouTube Shorts, TikTok, Reels, X Thread &amp; LinkedIn</h3><p>Build platform-tailored captions, hashtags, threads, and local asset manifests in one click.</p></div>
-      <button type="button" class="button secondary small" data-build-export-pack="${escapeHTML(item.id)}">Build &amp; save export pack</button>
+      <div><p class="eyebrow">REVIEW COPY</p><h3>Take the cut with you</h3><p>Download the saved MP4, available thumbnail, SRT captions, rendered Shorts and platform copy. Save your edits first.</p></div>
+    </div>
+    <div class="inline-actions">
+      ${item.assetUrls?.video ? '<button type="button" class="button primary small" data-download-review="' + escapeHTML(item.id) + '">Download review ZIP</button>' : '<span class="panel-note">Render an MP4 to download a ZIP.</span>'}
+      <button type="button" class="button secondary small" data-build-export-pack="${escapeHTML(item.id)}">Build &amp; save copy</button>
     </div>
     <div id="export-pack-stage" class="export-pack-stage hidden"></div>
   </section>`;
@@ -2581,9 +2714,10 @@ $('#ingest-url-button')?.addEventListener('click', async () => {
     const brief = res.result;
     ui.ingestedContext = {
       sourceUrl: brief.url,
-      sourceTitle: brief.title,
+      sourceTitle: brief.title.slice(0, 250),
+      sourceKeyPoints: brief.keyPoints.map(point => point.slice(0, 300)),
       sourceSummary: brief.summary,
-      angle: `Structured from ${brief.kind}: ${brief.title}`
+      angle: `Structured from ${brief.kind}: ${brief.title.slice(0, 250)}`
     };
     const form = $('#generate-form');
     if (form.elements.topic) form.elements.topic.value = brief.suggestedTopic || brief.title || '';
@@ -2682,6 +2816,33 @@ document.addEventListener('click', async event => {
   }
   if (event.target.closest('[data-copy-receipt-md]') && ui.lastReceipt) {
     copyText(ui.lastReceipt.markdown, 'Markdown receipt copied.');
+    return;
+  }
+
+  const archive = event.target.closest('[data-download-review]');
+  if (archive) {
+    archive.disabled = true;
+    archive.textContent = 'Preparing ZIP…';
+    try {
+      const name = 'review-' + archive.dataset.downloadReview + '.zip';
+      // A writable handle streams large cuts straight to disk. Other browsers
+      // fall back to a regular download after the authenticated fetch.
+      const saveTo = await window.showSaveFilePicker?.({ suggestedName: name });
+      const blob = await api('/api/content/' + encodeURIComponent(archive.dataset.downloadReview) + '/review.zip',
+        { method: 'POST', body: '{}', download: true, saveTo });
+      if (blob) {
+        const link = document.createElement('a');
+        link.download = name;
+        link.href = URL.createObjectURL(blob);
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      }
+    } catch (error) {
+      if (error.name !== 'AbortError') showToast(error.message, 'error');
+    } finally {
+      archive.disabled = false;
+      archive.textContent = 'Download review ZIP';
+    }
     return;
   }
 

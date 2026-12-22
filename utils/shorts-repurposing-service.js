@@ -60,9 +60,8 @@ class ShortsRepurposingService {
     }
 
     const storedSettings = this.db?.getAllSettings ? await this.db.getAllSettings() : {};
-    const defaultCaption = isValidCaptionStyle(storedSettings.default_caption_style)
-      ? storedSettings.default_caption_style
-      : 'kinetic-pop';
+    const preset = bundle.assets?.captions?.disabled ? 'none' : bundle.assets?.captions?.shortStyle || storedSettings.default_caption_style;
+    const defaultCaption = isValidCaptionStyle(preset) ? preset : 'kinetic-pop';
     const sourceTitle = bundle.editorData?.title || bundle.seo?.title || bundle.script?.title || bundle.strategy?.topic || 'Untitled video';
     const windows = this.selectWindows(scenes, count);
     const baseTime = this.nextPublishBase(bundle);
@@ -152,7 +151,7 @@ class ShortsRepurposingService {
     }
     if (input.captionStyle !== undefined) {
       if (!isValidCaptionStyle(input.captionStyle)) {
-        throw new Error('Short caption style must be kinetic-pop, karaoke-bold, clean-bottom, or classic-srt');
+        throw new Error('Short caption style must be none, kinetic-pop, karaoke-bold, clean-bottom, or classic-srt');
       }
       changes.captionStyle = input.captionStyle;
     }
@@ -227,7 +226,7 @@ class ShortsRepurposingService {
   }
 
   videoFilter(layout, captionsPath, captionStyle = 'kinetic-pop') {
-    const subtitles = buildBurnFilter(captionsPath, captionStyle);
+    const subtitles = captionsPath ? buildBurnFilter(captionsPath, captionStyle) : 'null';
     if (layout === 'crop') {
       return `[0:v]scale=${this.width}:${this.height}:force_original_aspect_ratio=increase,crop=${this.width}:${this.height},${subtitles},fps=30,format=yuv420p[shortv]`;
     }

@@ -99,9 +99,10 @@ class VideoProvider {
 
 class SeedanceProvider extends VideoProvider {
   constructor(credentials, options = {}) {
-    const key = normalizeCredentials(credentials).replicate?.apiKey || process.env.REPLICATE_API_TOKEN || process.env.REPLICATE_API_KEY;
+    const env = credentials?.allowEnvFallback === false ? {} : process.env;
+    const key = normalizeCredentials(credentials).replicate?.apiKey || env.REPLICATE_API_TOKEN || env.REPLICATE_API_KEY;
     super('seedance', {
-      model: options.model || process.env.SEEDANCE_MODEL || 'bytedance/seedance-2.5',
+      model: options.model || env.SEEDANCE_MODEL || 'bytedance/seedance-2.5',
       capabilities: {
         minDuration: 4, maxDuration: 30, defaultResolution: '720p', maxPromptLength: 2000,
         text: true, firstFrame: true, lastFrame: true, referenceImages: 30,
@@ -159,17 +160,18 @@ class SeedanceProvider extends VideoProvider {
 
 class MiniMaxH3Provider extends VideoProvider {
   constructor(credentials, options = {}) {
+    const env = credentials?.allowEnvFallback === false ? {} : process.env;
     const creds = normalizeCredentials(credentials);
     super('minimax_h3', {
-      model: options.model || process.env.MINIMAX_VIDEO_MODEL || 'MiniMax-H3',
+      model: options.model || env.MINIMAX_VIDEO_MODEL || 'MiniMax-H3',
       capabilities: {
         minDuration: 4, maxDuration: 15, defaultResolution: '768P', maxPromptLength: 7000,
         text: true, firstFrame: true, lastFrame: true, referenceImages: 9,
         referenceVideos: 3, referenceAudios: 3, nativeAudio: true, resolution2k: true
       }
     });
-    this.apiKey = options.apiKey || creds.minimax?.apiKey || process.env.MINIMAX_API_KEY;
-    this.baseUrl = options.baseUrl || process.env.MINIMAX_API_BASE || 'https://api.minimax.io';
+    this.apiKey = options.apiKey || creds.minimax?.apiKey || env.MINIMAX_API_KEY;
+    this.baseUrl = options.baseUrl || env.MINIMAX_API_BASE || 'https://api.minimax.io';
     this.http = options.http || axios;
   }
 
@@ -205,16 +207,17 @@ class MiniMaxH3Provider extends VideoProvider {
 
 class GoogleOmniProvider extends VideoProvider {
   constructor(credentials, options = {}) {
+    const env = credentials?.allowEnvFallback === false ? {} : process.env;
     const creds = normalizeCredentials(credentials);
     super('google_omni', {
-      model: options.model || process.env.GEMINI_VIDEO_MODEL || 'gemini-omni-1.2-flash',
+      model: options.model || env.GEMINI_VIDEO_MODEL || 'gemini-omni-1.2-flash',
       capabilities: {
         minDuration: 3, maxDuration: 15, defaultResolution: '720p', maxPromptLength: 7000,
         text: true, firstFrame: true, referenceImages: 8, referenceVideos: 1,
         nativeAudio: true, conversationalEditing: true
       }
     });
-    const key = options.apiKey || creds.gemini?.apiKey || process.env.GEMINI_API_KEY;
+    const key = options.apiKey || creds.gemini?.apiKey || env.GEMINI_API_KEY;
     if (options.client) this.client = options.client;
     else if (key) {
       const { GoogleGenAI } = require('@google/genai');
@@ -287,18 +290,19 @@ class GoogleOmniProvider extends VideoProvider {
 
 class KlingProvider extends VideoProvider {
   constructor(credentials, options = {}) {
+    const env = credentials?.allowEnvFallback === false ? {} : process.env;
     const creds = normalizeCredentials(credentials);
     super('kling', {
-      model: options.model || process.env.KLING_VIDEO_MODEL || 'kling-v4-0',
+      model: options.model || env.KLING_VIDEO_MODEL || 'kling-v4-0',
       capabilities: {
         minDuration: 3, maxDuration: 30, defaultResolution: '1080p', maxPromptLength: 2500,
         text: true, firstFrame: true, lastFrame: true, referenceImages: 10,
         referenceVideos: 1, nativeAudio: true, storyboard: true
       }
     });
-    this.accessKey = options.accessKey || creds.kling?.accessKey || process.env.KLING_ACCESS_KEY;
-    this.secretKey = options.secretKey || creds.kling?.secretKey || process.env.KLING_SECRET_KEY;
-    this.baseUrl = options.baseUrl || process.env.KLING_API_BASE_URL || 'https://api.klingai.com';
+    this.accessKey = options.accessKey || creds.kling?.accessKey || env.KLING_ACCESS_KEY;
+    this.secretKey = options.secretKey || creds.kling?.secretKey || env.KLING_SECRET_KEY;
+    this.baseUrl = options.baseUrl || env.KLING_API_BASE_URL || 'https://api.klingai.com';
     this.http = options.http || axios;
   }
 
@@ -350,18 +354,19 @@ class KlingProvider extends VideoProvider {
 
 class WanProvider extends VideoProvider {
   constructor(credentials, options = {}) {
+    const env = credentials?.allowEnvFallback === false ? {} : process.env;
     const creds = normalizeCredentials(credentials);
     super('wan', {
-      model: options.model || process.env.WAN_VIDEO_MODEL || 'wan3.0-video',
+      model: options.model || env.WAN_VIDEO_MODEL || 'wan3.0-video',
       capabilities: {
         minDuration: 2, maxDuration: 30, defaultResolution: '720P', maxPromptLength: 2000,
         text: true, firstFrame: true, lastFrame: true, referenceImages: 10,
         referenceVideos: 5, referenceAudios: 5, nativeAudio: true, continuation: true
       }
     });
-    this.apiKey = options.apiKey || creds.wan?.apiKey || process.env.DASHSCOPE_API_KEY;
-    this.baseUrl = (options.baseUrl || process.env.DASHSCOPE_VIDEO_ENDPOINT || 'https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis').replace(/\/$/, '');
-    this.taskBaseUrl = (options.taskBaseUrl || process.env.DASHSCOPE_TASK_ENDPOINT || 'https://dashscope-intl.aliyuncs.com/api/v1/tasks').replace(/\/$/, '');
+    this.apiKey = options.apiKey || creds.wan?.apiKey || env.DASHSCOPE_API_KEY;
+    this.baseUrl = (options.baseUrl || env.DASHSCOPE_VIDEO_ENDPOINT || 'https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis').replace(/\/$/, '');
+    this.taskBaseUrl = (options.taskBaseUrl || env.DASHSCOPE_TASK_ENDPOINT || 'https://dashscope-intl.aliyuncs.com/api/v1/tasks').replace(/\/$/, '');
     this.http = options.http || axios;
   }
 

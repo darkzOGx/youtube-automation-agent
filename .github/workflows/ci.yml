@@ -8,18 +8,26 @@ on:
     branches:
       - master
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [22, 24]
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 20
+          node-version: ${{ matrix.node }}
           cache: npm
 
       - name: Install dependencies
@@ -30,3 +38,24 @@ jobs:
 
       - name: Test
         run: npm test
+
+      - name: Render the README sample
+        run: npm run sample
+
+      - name: Test the dashboard in Chromium
+        if: matrix.node == 24
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:dashboard
+
+      - name: Verify production image without network access at runtime
+        if: matrix.node == 24
+        run: |
+          docker build --tag youtube-agent:ci .
+          docker run --rm --network none -e HOST=127.0.0.1 youtube-agent:ci sh -ec '
+            node index.js &
+            server=$!
+            trap "kill $server 2>/dev/null || true" EXIT
+            curl -fsS --retry-connrefused --retry 12 --retry-delay 1 http://127.0.0.1:3456/health
+            npm run sample
+          '

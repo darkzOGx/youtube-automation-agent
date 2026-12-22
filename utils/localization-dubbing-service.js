@@ -195,7 +195,7 @@ class LocalizationDubbingService {
     await fs.mkdir(dir, { recursive: true });
 
     const totalDuration = translated.sceneTranslations.reduce((sum, s) => sum + Math.max(1, Number(s.duration || 5)), 0);
-    const captionStyle = isValidCaptionStyle(input.captionStyle) ? input.captionStyle : 'clean-bottom';
+    const captionStyle = input.captionStyle !== 'none' && isValidCaptionStyle(input.captionStyle) ? input.captionStyle : 'clean-bottom';
     const captionScenes = translated.sceneTranslations.map(scene => ({
       label: scene.label,
       duration: scene.duration,

@@ -89,7 +89,7 @@
       <div id="loading" class="loading-bar"></div>
       <div id="toast" class="toast hidden" role="status"></div>
       <div id="setup-banner" class="setup-banner hidden">
-        <div><strong>Connect a generation provider</strong><p>Run the setup wizard in your project terminal to start creating videos.</p></div>
+        <div><strong>Local storyboards are available</strong><p>For AI scripts and narration, run the setup wizard in your project terminal.</p></div>
         <button data-copy-setup class="button secondary"><code>npm run walkthrough</code>Copy</button>
       </div>
 
@@ -100,8 +100,11 @@
               <p class="eyebrow">Getting started</p>
               <h2>Make your first video</h2>
               <div id="welcome-setup">
-                <p>Run the setup wizard in your project terminal to connect a text provider and choose a voice. You can connect YouTube later.</p>
-                <button class="button secondary" data-copy-setup><code>npm run walkthrough</code>Copy</button>
+                <p>Turn your text into a silent MP4 without an account. For AI scripts and narration, run the setup command in your terminal.</p>
+                <div class="inline-actions">
+                  <button class="button primary" id="start-storyboard">Make a storyboard</button>
+                  <button class="button secondary" data-copy-setup><code>npm run walkthrough</code>Copy</button>
+                </div>
               </div>
               <div id="welcome-create">
                 <p>Start with a topic, article or repository. Choose the format and voice for your channel, then review the finished video here.</p>
@@ -402,7 +405,7 @@
             <label><span>AI text model override <small>(optional)</small></span><input name="aiTextModel" maxlength="120" placeholder="Uses provider default"><small id="text-provider-status">Text provider is resolved from your configured keys.</small></label>
             <label><span>Narration (TTS) provider</span><select name="ttsProvider"><option value="auto">Automatic · ordered fallback</option><option value="local">Prefer 100% local TTS first</option><option value="elevenlabs">ElevenLabs (Eleven v4)</option><option value="gemini">Google Gemini TTS</option><option value="openai">OpenAI TTS</option><option value="local_tts">Kokoro / Local OpenAI TTS</option><option value="edge_tts">Edge-TTS CLI</option><option value="piper">Piper Local TTS</option></select><small id="tts-provider-status">Falls back automatically across configured real TTS providers.</small></label>
             <label><span>Preferred TTS voice <small>(optional)</small></span><input name="ttsVoice" maxlength="120" placeholder="e.g., Kore, af_heart, en-US-AndrewNeural"></label>
-            <label><span>Default caption style</span><select name="defaultCaptionStyle"><option value="clean-bottom">Clean Editorial</option><option value="kinetic-pop">Kinetic Pop (Shorts)</option><option value="karaoke-bold">Karaoke Bold</option><option value="classic-srt">Classic SRT</option></select></label>
+            <label><span>Default caption style</span><select name="defaultCaptionStyle"><option value="clean-bottom">Clean Editorial</option><option value="kinetic-pop">Kinetic Pop (Shorts)</option><option value="karaoke-bold">Karaoke Bold</option><option value="classic-srt">Classic SRT</option><option value="none">No captions</option></select></label>
             <label><span>Default local motion</span><select name="videoMotionEffect"><option value="kenburns">Ken Burns zoom &amp; pan</option><option value="static">Static crossfade</option></select></label>
             <label><span>Video provider</span><select name="videoProvider"><option value="slideshow">Local slideshow · no provider cost</option><option value="auto">Automatic capability routing</option><option value="seedance">ByteDance Seedance 2.5</option><option value="minimax_h3">MiniMax H3</option><option value="google_omni">Google Gemini Omni 1.2 Flash</option><option value="kling">Kuaishou Kling 4.0</option><option value="wan">Alibaba Wan 3.0</option></select><small id="video-provider-status">Provider credentials are checked at runtime.</small></label>
             <label><span>Generation mode</span><select name="videoGenerationMode"><option value="hybrid">Hybrid · generated clips + local assembly</option><option value="slideshow">Local slideshow only</option></select></label>
@@ -419,8 +422,36 @@
   </div>
 
   <dialog id="generate-dialog" class="dialog" aria-label="Create video">
+    <div class="dialog-heading"><h2>Create a video</h2><button type="button" class="close-button" aria-label="Close" data-close>×</button></div>
+    <div class="creation-modes" role="group" aria-label="Creation mode">
+      <button type="button" aria-pressed="true" aria-controls="generate-form">AI production</button>
+      <button type="button" aria-pressed="false" aria-controls="storyboard-form">Local storyboard</button>
+    </div>
+    <form id="storyboard-form" class="hidden">
+      <p class="callout">Make a silent MP4 on this computer. No keys, uploads or publishing. Download your cut before closing.</p>
+      <label><span>Slides <small>up to 10 · separate with a blank line</small></span>
+        <textarea name="text" rows="8" maxlength="3000" required aria-describedby="storyboard-hint">Start wide
+A bridge stretches into the fog.
+
+Move closer
+One red cable disappears into the clouds.
+
+Change the view
+From below, the bridge becomes a ceiling.</textarea>
+      </label>
+      <p class="panel-note" id="storyboard-hint">Start each slide with a heading (80 characters). Add up to 200 characters on the following lines.</p>
+      <div class="form-grid two">
+        <label><span>Frame</span><select name="format"><option value="landscape">Landscape · 16:9</option><option value="vertical">Vertical · 9:16</option></select></label>
+        <label><span>Backdrop</span><select name="backdrop"><option value="abstract">Contours</option><optgroup label="AI illustrations"><option value="bridge" selected>Bridge</option><option value="concorde">Concorde</option><option value="ocean">Underwater data center</option><option value="subway">Subway</option></optgroup></select></label>
+      </div>
+      <video id="storyboard-preview" class="hidden" aria-label="Silent storyboard preview" controls playsinline muted></video>
+      <div class="form-actions">
+        <span id="storyboard-status" role="status"></span>
+        <button type="submit" class="button primary">Render MP4</button>
+        <a id="storyboard-download" class="button primary hidden" download="storyboard.mp4">Download MP4</a>
+      </div>
+    </form>
     <form id="generate-form" method="dialog">
-      <div class="dialog-heading"><div><h2>Create a video</h2></div><button type="button" class="close-button" aria-label="Close" data-close>×</button></div>
       <label><span>Topic <small>leave blank for an agent suggestion</small></span><input name="topic" maxlength="200" placeholder="How small teams can automate repetitive work"></label>
       <div class="ingest-row">
         <label class="grow"><span>Source URL <small>optional · article or GitHub repository</small></span><input id="ingest-url-input" type="url" placeholder="https://github.com/owner/repo or https://blog.example.com/post"></label>
@@ -435,11 +466,33 @@
       <div class="form-grid two">
         <label><span>Format</span><select name="style"><option value="explainer">Explainer</option><option value="tutorial">Tutorial</option><option value="list">List</option><option value="review">Review</option><option value="story">Story</option></select></label>
         <label><span>Length</span><select name="length"><option value="short">Short · 2–4 min</option><option value="medium" selected>Medium · 8–12 min</option><option value="long">Long · 15–20 min</option></select></label>
-        <label><span>Caption style</span><select name="captionStyle"><option value="kinetic-pop">Kinetic Pop (Shorts)</option><option value="karaoke-bold">Karaoke Bold</option><option value="clean-bottom">Clean Editorial</option><option value="classic-srt">Classic SRT</option></select></label>
+        <label><span>Captions <small>SRT + Shorts style</small></span><select name="captionStyle"><option value="kinetic-pop">Kinetic Pop (Shorts)</option><option value="karaoke-bold">Karaoke Bold</option><option value="clean-bottom">Clean Editorial</option><option value="classic-srt">Classic SRT</option><option value="none">No captions</option></select></label>
         <label><span>Local motion</span><select name="motionEffect"><option value="kenburns" selected>Ken Burns zoom &amp; pan</option><option value="static">Static crossfade</option></select></label>
       </div>
+      <label class="toggle"><input type="checkbox" name="reviewScript"> Pause for script review before generating media</label>
       <p id="generation-note" class="callout">Follow progress in Overview. You can cancel between stages.</p>
       <div class="form-actions"><button type="submit" class="button primary">Start generation</button><button type="button" class="button ghost" data-close>Cancel</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="script-dialog" class="dialog" aria-labelledby="script-heading">
+    <form id="script-form">
+      <div class="dialog-heading">
+        <div><p class="eyebrow">Before production</p><h2 id="script-heading">Review script</h2></div>
+        <button type="button" class="close-button" aria-label="Close script" data-close>×</button>
+      </div>
+      <p class="callout">Edit the words your audience will hear. Rendering may charge your configured providers. The finished video will wait for a separate review.</p>
+      <details id="script-sources"><summary>Imported sources and claims</summary><div></div></details>
+      <label><span>Working title</span><input name="title" required maxlength="100"></label>
+      <label><span>Hook</span><textarea name="hook" required maxlength="1000" rows="2"></textarea></label>
+      <label><span>Introduction</span><textarea name="introduction" maxlength="3000" rows="3"></textarea></label>
+      <div id="script-sections"></div>
+      <label><span>Conclusion</span><textarea name="conclusion" maxlength="3000" rows="3"></textarea></label>
+      <label><span>Call to action</span><textarea name="cta" maxlength="1000" rows="2"></textarea></label>
+      <div class="form-actions">
+        <span id="script-length" class="panel-note"></span>
+        <button type="submit" class="button primary">Approve script &amp; render</button>
+      </div>
     </form>
   </dialog>
 

@@ -9,13 +9,12 @@ class ContentStrategyAgent {
     this.trendingTopics = [];
     this.competitorData = [];
     this.contentCalendar = [];
-    this.aiTextService = new AITextService(credentials?.credentials || credentials || {});
+    this.aiTextService = new AITextService(credentials?.credentials || credentials || {}, { allowEnvFallback: credentials?.allowEnvFallback });
   }
 
   async initialize() {
     this.logger.info('Initializing Content Strategy Agent...');
     await this.loadHistoricalData();
-    await this.analyzeTrends();
     return true;
   }
 
@@ -172,7 +171,7 @@ class ContentStrategyAgent {
     
     return text
       .toLowerCase()
-      .replace(/[^\w\s]/g, '')
+      .replace(/[^\p{L}\p{N}\s]/gu, ' ')
       .split(/\s+/)
       .filter(word => word.length > 3 && !stopWords.includes(word));
   }
@@ -230,6 +229,8 @@ class ContentStrategyAgent {
     try {
       let topic, angle, targetAudience, contentType;
 
+      // Opening a workspace or supplying a topic shouldn't use YouTube quota.
+      if (!requestedTopic && this.credentials?.tokens?.youtube) await this.analyzeTrends();
       const aiStrategy = await this.generateContentStrategyWithAI(requestedTopic);
       if (aiStrategy) {
         await this.db.saveContentStrategy(aiStrategy);
@@ -454,7 +455,7 @@ Return only valid JSON with this exact shape:
 }
 
 Requested topic: ${requestedTopic || 'none'}
-Trending topics available: ${trendingTopics || 'Technology Trends'}
+Trending topics available: ${trendingTopics || 'No live trends supplied'}
 Channel target audience: ${process.env.TARGET_AUDIENCE || 'General audience interested in educational content'}
 Avoid fabricated claims and unsupported numbers.`;
 

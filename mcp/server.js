@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 'use strict';
 
-require('dotenv').config();
+if (require.main === module) require('dotenv').config();
 const { version } = require('../package.json');
 const { Database } = require('../database/db');
-const { CredentialManager } = require('../utils/credential-manager');
 const { listRecipes, applyRecipeToGeneration } = require('../utils/channel-recipes');
 const { SourceIngestService } = require('../utils/source-ingest-service');
 const { ExportPackService } = require('../utils/export-pack-service');
@@ -13,6 +12,11 @@ const { OpportunityRadarService } = require('../utils/opportunity-radar-service'
 const { ShortsRepurposingService } = require('../utils/shorts-repurposing-service');
 
 const PROTOCOL_VERSION = '2024-11-05';
+
+// Keep saved scripts, provider payloads, absolute paths and checkpoints out of status responses.
+function scheduleSummary({ id, productionId, title, publishTime, status, youtubeUrl }) {
+  return { id, productionId, title, publishTime, status, youtubeUrl };
+}
 
 const MCP_TOOLS = [
   {
@@ -63,7 +67,7 @@ const MCP_TOOLS = [
       properties: {
         productionId: { type: 'string', description: 'Existing production ID' },
         count: { type: 'number', description: 'Number of Short drafts (1-5, default 3)' },
-        captionStyle: { type: 'string', enum: ['kinetic-pop', 'karaoke-bold', 'clean-bottom', 'classic-srt'] }
+        captionStyle: { type: 'string', enum: ['kinetic-pop', 'karaoke-bold', 'clean-bottom', 'classic-srt', 'none'] }
       },
       required: ['productionId']
     }
@@ -172,10 +176,6 @@ class YouTubeAutomationMCPServer {
       this.db = new Database();
       await this.db.initialize();
     }
-    if (!this.credentials) {
-      this.credentials = new CredentialManager();
-      await this.credentials.initialize().catch(() => {});
-    }
     this.exportPack = new ExportPackService(this.db);
     this.receipts = new RunReceiptService(this.db);
     this.radar = new OpportunityRadarService(this.db, this.credentials);
@@ -194,10 +194,10 @@ class YouTubeAutomationMCPServer {
 
     switch (name) {
       case 'get_pipeline_status': {
-        const limit = Math.min(50, Math.max(1, Number(args.limit || 10)));
+        const limit = Math.min(50, Math.max(1, Math.trunc(Number(args.limit)) || 10));
         const [pipeline, jobs, schedule, readiness] = await Promise.all([
-          this.db.getPipelineItems(limit),
-          this.db.getGenerationJobs(limit),
+          this.db.getPipelineOverview(limit),
+          this.db.listGenerationJobs(limit),
           this.db.getUpcomingSchedule(30),
           this.db.getLatestReadinessRun ? this.db.getLatestReadinessRun() : null
         ]);
@@ -206,9 +206,11 @@ class YouTubeAutomationMCPServer {
           needsReviewCount: pipeline.filter(item => ['needs_review', 'needs_attention'].includes(item.review_status)).length,
           scheduledCount: schedule.filter(item => item.status === 'scheduled').length,
           readinessStatus: readiness?.status || 'unverified',
-          pipeline,
-          jobs,
-          schedule
+          pipeline: pipeline.map(({ id, title, status, review_status, publish_time }) =>
+            ({ id, title, status, review_status, publish_time })),
+          jobs: jobs.map(({ id, topic, status, stage, progress, production_id }) =>
+            ({ id, topic, status, stage, progress, production_id })),
+          schedule: schedule.map(scheduleSummary)
         };
       }
       case 'list_channel_recipes':
@@ -228,7 +230,7 @@ class YouTubeAutomationMCPServer {
       case 'propose_shorts':
         return this.shorts.propose(args.productionId, {
           count: args.count || 3,
-          captionStyle: args.captionStyle || 'kinetic-pop'
+          captionStyle: args.captionStyle
         });
       case 'build_export_pack':
         return this.exportPack.buildExportPack(args.productionId);
@@ -257,12 +259,12 @@ class YouTubeAutomationMCPServer {
         };
       }
       case 'get_content_calendar': {
-        const days = Math.min(90, Math.max(1, Number(args.days || 14)));
+        const days = Math.min(90, Math.max(1, Math.trunc(Number(args.days)) || 14));
         const [schedule, ideas] = await Promise.all([
           this.db.getUpcomingSchedule(days),
-          this.db.getContentIdeas(25)
+          this.db.listContentIdeas()
         ]);
-        return { days, schedule, ideas };
+        return { days, schedule: schedule.map(scheduleSummary), ideas: ideas.slice(0, 25) };
       }
       default:
         throw new Error(`Unknown MCP tool: ${name}`);
@@ -377,6 +379,10 @@ async function startMCPServer(options = {}) {
   const server = new YouTubeAutomationMCPServer(options);
   const input = options.input || process.stdin;
   const output = options.output || process.stdout;
+  // Stdio is a protocol stream. Console diagnostics belong on stderr.
+  const previousLog = console.log;
+  if (output === process.stdout) console.log = console.error;
+  let pending = Promise.resolve();
   let buffer = Buffer.alloc(0);
   let usesContentLength = false;
 
@@ -389,6 +395,17 @@ async function startMCPServer(options = {}) {
     } else {
       output.write(`${json}\n`);
     }
+  };
+
+  const dispatch = async text => {
+    let message;
+    try {
+      message = JSON.parse(text);
+    } catch {
+      sendResponse({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON' } });
+      return;
+    }
+    sendResponse(await server.handleMessage(message));
   };
 
   const processBuffer = async () => {
@@ -405,31 +422,29 @@ async function startMCPServer(options = {}) {
         if (buffer.length < bodyStart + contentLength) return;
         const body = buffer.subarray(bodyStart, bodyStart + contentLength).toString('utf8');
         buffer = buffer.subarray(bodyStart + contentLength);
-        const msg = JSON.parse(body);
-        const response = await server.handleMessage(msg);
-        sendResponse(response);
+        await dispatch(body);
       } else {
         const newlineIndex = buffer.indexOf('\n');
         if (newlineIndex === -1) return;
         const line = buffer.subarray(0, newlineIndex).toString('utf8').trim();
         buffer = buffer.subarray(newlineIndex + 1);
         if (!line) continue;
-        const msg = JSON.parse(line);
-        const response = await server.handleMessage(msg);
-        sendResponse(response);
+        await dispatch(line);
       }
     }
   };
 
   input.on('data', chunk => {
     buffer = Buffer.concat([buffer, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8')]);
-    processBuffer().catch(error => {
+    pending = pending.then(processBuffer).catch(error => {
       sendResponse({ jsonrpc: '2.0', id: null, error: { code: -32700, message: error.message } });
     });
   });
 
   input.on('end', () => {
-    server.close().catch(() => {});
+    pending.then(() => server.close()).finally(() => {
+      if (output === process.stdout) console.log = previousLog;
+    });
   });
 
   return server;

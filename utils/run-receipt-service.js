@@ -252,4 +252,4 @@ class RunReceiptService {
   }
 }
 
-module.exports = { RunReceiptService, formatDuration };
+module.exports = { RunReceiptService, formatDuration, hasRealMp4Signature };

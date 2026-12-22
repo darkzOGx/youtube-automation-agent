@@ -136,7 +136,10 @@ class ProductionReadinessService {
 
   async probeText() {
     if (this.probes.text) return this.probes.text();
-    const service = new AITextService(this.credentialManager.credentials || {});
+    const service = new AITextService(this.credentialManager.credentials || {}, {
+      allowEnvFallback: this.credentialManager.allowEnvFallback
+    });
+    service.setModelOverride(await this.db.getSetting?.('ai_text_model'));
     if (!service.isAvailable()) throw new Error('No AI text provider is configured');
     // Thinking models use ~100 output tokens on thoughts even for a one-word
     // reply, so the budget must leave room beyond the answer itself.
@@ -146,7 +149,7 @@ class ProductionReadinessService {
 
   async probeImage(tempDir, includePaidMedia) {
     if (this.probes.image) return this.probes.image({ tempDir, includePaidMedia });
-    const generator = new AIVideoGenerator(this.credentialManager.credentials || {}, { db: this.db });
+    const generator = new AIVideoGenerator(this.credentialManager, { db: this.db });
     if (!generator.openai && !generator.gemini) {
       return { status: 'warning', message: 'No AI image provider is configured; gradient visuals will be used.', remediation: 'Configure OpenAI or Gemini image access if generated visuals are required.' };
     }
@@ -162,7 +165,7 @@ class ProductionReadinessService {
 
   async probeNarration(tempDir) {
     if (this.probes.narration) return this.probes.narration({ tempDir });
-    const generator = new AIVideoGenerator(this.credentialManager.credentials || {}, { db: this.db });
+    const generator = new AIVideoGenerator(this.credentialManager, { db: this.db });
     const outputPath = path.join(tempDir, 'readiness-narration.mp3');
     const resultPath = await generator.generateTTSAudio('Production readiness audio check.', outputPath);
     if (path.extname(resultPath).toLowerCase() === '.info') throw new Error('No live narration provider is available; the pipeline returned a simulation');
@@ -173,7 +176,7 @@ class ProductionReadinessService {
 
   async probeVideoProvider(tempDir, includePaidVideo) {
     if (this.probes.videoProvider) return this.probes.videoProvider({ tempDir, includePaidVideo });
-    const service = new MediaGenerationService(this.db, this.credentialManager.credentials || {});
+    const service = new MediaGenerationService(this.db, this.credentialManager);
     const settings = await service.settings();
     const requested = settings.provider;
     const configured = requested === 'auto' ? service.registry.select('auto', settings.order) : service.registry.get(requested);
@@ -283,7 +286,7 @@ class ProductionReadinessService {
       text_provider: 'Run npm run walkthrough, verify the selected model, and confirm provider credits or quota.',
       image_provider: 'Verify paid image access or rely on the built-in gradient visual fallback.',
       video_provider: 'Configure the selected provider credentials, choose local slideshow, or rerun with the paid video probe enabled.',
-      voice_narration: 'Configure OpenAI, Gemini TTS, ElevenLabs with a voice ID, or Azure Speech, then rerun.',
+      voice_narration: 'Configure a working voice provider such as Kokoro, Piper, Gemini or ElevenLabs, then rerun.',
       video_assembly: 'Run npm install to restore ffmpeg-static, or configure FFMPEG_PATH to a working binary.',
       youtube_access: 'Reconnect YouTube in npm run walkthrough and ensure the Google account owns a channel.',
       upload_metadata: 'Edit the queued title, description, category, language, and tags before publishing.'

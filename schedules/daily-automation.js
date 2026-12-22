@@ -30,74 +30,74 @@ class DailyAutomation {
   async setupScheduledTasks() {
     // Daily content generation at 6:00 AM
     this.scheduledTasks.set('daily-content-generation', 
-      cron.schedule('0 6 * * *', async () => {
+      cron.createTask('0 6 * * *', async () => {
         if (this.isEnabled) {
           await this.runDailyContentGeneration();
         }
-      }, { scheduled: false })
+      }, { noOverlap: true })
     );
 
     // Publishing queue processing every 15 minutes
     this.scheduledTasks.set('publish-queue-processing',
-      cron.schedule('*/15 * * * *', async () => {
+      cron.createTask('*/15 * * * *', async () => {
         if (this.isEnabled) {
           await this.processPublishQueue();
         }
-      }, { scheduled: false })
+      }, { noOverlap: true })
     );
 
     // Analytics collection at 9:00 AM daily
     this.scheduledTasks.set('daily-analytics',
-      cron.schedule('0 9 * * *', async () => {
+      cron.createTask('0 9 * * *', async () => {
         if (this.isEnabled) {
           await this.collectDailyAnalytics();
         }
-      }, { scheduled: false })
+      }, { noOverlap: true })
     );
 
     // Weekly strategy review on Sundays at 8:00 AM
     this.scheduledTasks.set('weekly-strategy-review',
-      cron.schedule('0 8 * * 0', async () => {
+      cron.createTask('0 8 * * 0', async () => {
         if (this.isEnabled) {
           await this.weeklyStrategyReview();
         }
-      }, { scheduled: false })
+      }, { noOverlap: true })
     );
 
     // Optimization tasks daily at 10:00 PM
     this.scheduledTasks.set('daily-optimization',
-      cron.schedule('0 22 * * *', async () => {
+      cron.createTask('0 22 * * *', async () => {
         if (this.isEnabled) {
           await this.runDailyOptimization();
         }
-      }, { scheduled: false })
+      }, { noOverlap: true })
     );
 
     // Database maintenance weekly on Saturdays at 3:00 AM
     this.scheduledTasks.set('database-maintenance',
-      cron.schedule('0 3 * * 6', async () => {
+      cron.createTask('0 3 * * 6', async () => {
         if (this.isEnabled) {
           await this.databaseMaintenance();
         }
-      }, { scheduled: false })
+      }, { noOverlap: true })
     );
 
     // Audience comment sync every 4 hours; the service's own taper decides which videos are due
     this.scheduledTasks.set('audience-engagement-sync',
-      cron.schedule('0 */4 * * *', async () => {
+      cron.createTask('0 */4 * * *', async () => {
         if (this.isEnabled) {
           await this.collectAudienceEngagement();
         }
-      }, { scheduled: false })
+      }, { noOverlap: true })
     );
 
     // Collect controlled experiment evidence and advance only pre-approved arms.
     this.scheduledTasks.set('growth-experiment-refresh',
-      cron.schedule('30 */4 * * *', async () => {
+      cron.createTask('30 */4 * * *', async () => {
         if (this.isEnabled) {
           await this.refreshGrowthExperiments();
         }
-      }, { scheduled: false })
+      }, { noOverlap: true })
     );
 
     // Start all scheduled tasks
@@ -600,7 +600,7 @@ class DailyAutomation {
 
     // Check scheduled tasks
     this.scheduledTasks.forEach((task, name) => {
-      health.scheduledTasks[name] = task.running;
+      health.scheduledTasks[name] = ['idle', 'running'].includes(task.getStatus());
     });
 
     // Get system resources (simplified)
@@ -650,7 +650,7 @@ class DailyAutomation {
 
   async stopAutomation() {
     this.scheduledTasks.forEach((task, name) => {
-      task.stop();
+      task.destroy();
       this.logger.info(`Stopped scheduled task: ${name}`);
     });
     if (this.healthCheckInterval) {
@@ -670,7 +670,7 @@ class DailyAutomation {
       enabled: this.isEnabled,
       scheduledTasks: Array.from(this.scheduledTasks.keys()).map(name => ({
         name,
-        running: this.scheduledTasks.get(name).running
+        running: ['idle', 'running'].includes(this.scheduledTasks.get(name).getStatus())
       })),
       lastHealthCheck: this.lastHealthCheck,
       uptime: process.uptime()

@@ -1036,6 +1036,9 @@ class Database {
     const id = this.generateId('job');
     const details = {
       strategyContext: input.strategyContext || {},
+      reviewScript: input.reviewScript === true,
+      motionEffect: input.motionEffect,
+      captionStyle: input.captionStyle,
       resumeCount: 0,
       reusedStages: []
     };
@@ -1077,8 +1080,22 @@ class Database {
     return this.getGenerationJob(id);
   }
 
-  async listGenerationJobs(limit = 30) {
-    const rows = await this.getAllRows('SELECT * FROM generation_jobs ORDER BY created_at DESC LIMIT ?', [limit]);
+  async claimScriptReview(jobId, reviewId, nextStatus) {
+    // Approval and cancellation race for the same saved revision. Only one
+    // request may move it out of review, even with multiple server processes.
+    const { changes } = await this.executeQuery(
+      `UPDATE generation_jobs SET status = ?, updated_at = datetime('now'),
+       completed_at = CASE WHEN ? = 'cancelled' THEN datetime('now') ELSE NULL END
+       WHERE id = ? AND status = 'awaiting_script' AND json_extract(details, '$.reviewId') = ?`,
+      [nextStatus, nextStatus, jobId, reviewId]
+    );
+    if (changes !== 1) throw Object.assign(new Error('Script review changed. Refresh the job.'), { status: 409 });
+  }
+
+  async listGenerationJobs(limit = 30, includeReviews = false) {
+    const rows = await this.getAllRows(includeReviews
+      ? "SELECT * FROM generation_jobs WHERE status = 'awaiting_script' OR id IN (SELECT id FROM generation_jobs ORDER BY created_at DESC LIMIT ?) ORDER BY created_at DESC"
+      : 'SELECT * FROM generation_jobs ORDER BY created_at DESC LIMIT ?', [limit]);
     return Promise.all(rows.map(async row => {
       const job = { ...row, details: JSON.parse(row.details || '{}'), cancelRequested: Boolean(row.cancel_requested) };
       job.checkpoints = await this.listGenerationCheckpoints(job.id);
@@ -1271,23 +1288,34 @@ class Database {
     return this.getProductionScene(productionId, sceneId);
   }
 
-  async reorderProductionScenes(productionId, orderedIds = []) {
-    const scenes = await this.listProductionScenes(productionId);
-    if (orderedIds.length !== scenes.length || new Set(orderedIds).size !== scenes.length ||
-      scenes.some(scene => !orderedIds.includes(scene.id))) {
-      throw new Error('Scene order must contain every scene exactly once');
+  async reorderProductionScenes(productionId, orderedIds, before, slides) {
+    // Keep temporary negative positions and replacement slides in one change.
+    // A concurrent edit while slides were rendering invalidates this request.
+    await this.executeQuery('SAVEPOINT reorder_scenes');
+    try {
+      for (const scene of before) {
+        const { changes } = await this.executeQuery(
+          'UPDATE production_scenes SET position = -position - 1 WHERE production_id = ? AND id = ? AND position = ? AND revision = ? AND locked = 0',
+          [productionId, scene.id, scene.position, scene.revision]
+        );
+        if (!changes) throw Object.assign(new Error('Scenes changed. Refresh the timeline and try again.'), { status: 409 });
+      }
+      for (const [position, sceneId] of orderedIds.entries()) {
+        await this.executeQuery(
+          `UPDATE production_scenes SET position = ?, asset_path = COALESCE(?, asset_path), revision = revision + 1,
+           status = CASE WHEN status = 'ready' THEN 'needs_rebuild' ELSE status END, updated_at = datetime('now')
+           WHERE production_id = ? AND id = ?`,
+          [position, slides.get(sceneId) || null, productionId, sceneId]
+        );
+      }
+      const result = await this.listProductionScenes(productionId);
+      await this.executeQuery('RELEASE reorder_scenes');
+      return result;
+    } catch (error) {
+      await this.executeQuery('ROLLBACK TO reorder_scenes');
+      await this.executeQuery('RELEASE reorder_scenes');
+      throw error;
     }
-    // Move through temporary negative positions to preserve the unique constraint.
-    for (const scene of scenes) {
-      await this.executeQuery('UPDATE production_scenes SET position = ? WHERE id = ?', [-(scene.position + 1), scene.id]);
-    }
-    for (const [position, sceneId] of orderedIds.entries()) {
-      await this.executeQuery(
-        `UPDATE production_scenes SET position = ?, status = 'needs_rebuild', updated_at = datetime('now') WHERE id = ?`,
-        [position, sceneId]
-      );
-    }
-    return this.listProductionScenes(productionId);
   }
 
   async saveProductionSceneRevision(input = {}) {
@@ -1926,8 +1954,8 @@ class Database {
     
     const rows = await this.getAllRows(
       `SELECT * FROM publish_schedule 
-       WHERE publish_time BETWEEN datetime('now') AND datetime(?)
-       ORDER BY publish_time ASC`,
+       WHERE datetime(publish_time) BETWEEN datetime('now') AND datetime(?)
+       ORDER BY datetime(publish_time) ASC`,
       [endDate.toISOString()]
     );
     

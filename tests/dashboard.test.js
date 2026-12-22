@@ -1,6 +1,7 @@
 'use strict';
 
 const { test } = require('node:test');
+const fs = require('node:fs/promises');
 const assert = require('node:assert/strict');
 const { withDashboard } = require('../scripts/dashboard-preview');
 
@@ -54,6 +55,66 @@ test('Creator dashboard in an isolated workspace', async t => {
       assert.ok(await page.isVisible('#generate-dialog #toast'));
       await page.keyboard.press('Escape');
       assert.deepEqual(writes, []);
+    });
+
+    await t.test('Local storyboard downloads an MP4 and clears an outdated preview after editing', async () => {
+      await page.click('#generate-button');
+      await page.click('[aria-controls=storyboard-form]');
+      await page.fill('#storyboard-form textarea', 'Clouds\nLook up.');
+      await page.click('#storyboard-form button');
+      await page.waitForSelector('#storyboard-download', { timeout: 60000 });
+      const download = page.waitForEvent('download');
+      await page.click('#storyboard-download');
+      const file = await download;
+      assert.equal(file.suggestedFilename(), 'storyboard.mp4');
+      assert.equal((await fs.readFile(await file.path())).toString('ascii', 4, 8), 'ftyp');
+      await page.fill('#storyboard-form textarea', 'A new slide');
+      assert.ok(await page.isHidden('#storyboard-download'));
+      await page.keyboard.press('Escape');
+    });
+
+    await t.test('Distribution downloads a review archive in browsers without a native file picker', async () => {
+      await page.evaluate(() => Object.defineProperty(window, 'showSaveFilePicker', { value: undefined }));
+      await page.locator('.review-card').first().click();
+      await page.click('[aria-controls=review-distribution]');
+      const download = page.waitForEvent('download');
+      await page.click('[data-download-review]');
+      const file = await download;
+      assert.match(file.suggestedFilename(), /^review-.+\.zip$/);
+      const bytes = await fs.readFile(await file.path());
+      assert.equal(bytes.readUInt32LE(0), 0x04034b50);
+      assert.ok(bytes.includes('manifest.json'));
+      await page.keyboard.press('Escape');
+    });
+
+    await t.test('Review script sends the edited narration with its revision', async () => {
+      await page.evaluate(() => {
+        /* global renderJobs */
+        ui.state.jobs = [{
+          id: 'review-job', title: 'Before the cut', status: 'awaiting_script', stage: 'script',
+          details: { reviewId: 'revision-1', strategyContext: { researchSources: [{ title: 'Source', url: 'https://example.com' }] } },
+          checkpoints: [{ stage: 'script', status: 'completed', artifact: {
+            title: 'Before the cut', hook: { text: 'Look at this.' },
+            mainContent: { sections: [{ title: 'The towers', content: ['Working line.'] }] }
+          } }]
+        }];
+        renderJobs(ui.state.jobs);
+      });
+      let body;
+      await page.route('**/api/jobs/review-job/approve-script', route => {
+        body = route.request().postDataJSON();
+        return route.fulfill({ status: 202, json: { success: true } });
+      });
+      await page.click('[data-review-script]');
+      assert.equal(await page.inputValue('#script-form [name=title]'), 'Before the cut');
+      await page.click('#script-sources summary');
+      assert.match(await page.innerText('#script-sources'), /https:\/\/example.com/);
+      await page.fill('#script-sections textarea', 'The final edit.');
+      assert.match(await page.innerText('#script-length'), /6 words/);
+      await page.click('#script-form [type=submit]');
+      await page.waitForSelector('#script-dialog', { state: 'hidden' });
+      assert.equal(body.reviewId, 'revision-1');
+      assert.deepEqual(body.sections, [{ title: 'The towers', content: 'The final edit.' }]);
     });
 
     await t.test('A dashboard refresh keeps edited fields after focus moves', async () => {
@@ -120,6 +181,26 @@ test('Creator dashboard in an isolated workspace', async t => {
       assert.equal(await page.locator('.review-card').count(), 0);
       assert.equal(await page.inputValue('#generate-form [name=topic]'), '');
       assert.equal(await page.inputValue('#profile-form [name=channelName]'), 'AI Workflow Lab');
+    });
+
+    await t.test('A new channel without providers opens directly in the local editor on a phone', async () => {
+      await page.setViewportSize({ width: 375, height: 812 });
+      await page.evaluate(() => {
+        /* global renderDashboard */
+        Object.assign(ui.state.system, { demoMode: false, setupRequired: true });
+        ui.state.pipeline = [];
+        ui.state.jobs = [];
+        renderDashboard();
+      });
+      const start = page.locator('#start-storyboard');
+      const [first, second] = await page.locator('#welcome-setup button').evaluateAll(buttons =>
+        buttons.map(button => button.getBoundingClientRect().toJSON()));
+      assert.ok(first.height >= 44 && second.height >= 44 && second.top - first.bottom >= 8, JSON.stringify([first, second]));
+      await start.click();
+      assert.ok(await page.isVisible('#storyboard-form'));
+      assert.ok(await page.isEnabled('#storyboard-form button'));
+      assert.ok(await page.isDisabled('#generate-form [type=submit]'));
+      assert.ok(await page.locator('#generate-dialog').evaluate(el => el.scrollWidth <= el.clientWidth));
     });
   });
 });

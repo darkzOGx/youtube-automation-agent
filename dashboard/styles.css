@@ -913,6 +913,7 @@ kbd { font-family: var(--font-sans); border: 1px solid var(--line-strong); paddi
   .pipeline-item { padding: 14px; }
   .pipeline-title { gap: 10px; }
   .pipeline-title .media-tile { width: 88px; }
+  #welcome-setup .button { width: 100%; min-height: 44px; }
   .ingest-row { flex-wrap: wrap; }
   .ingest-row .grow { flex-basis: 100%; }
   .dialog { padding: 16px; max-height: calc(100dvh - 28px); }
@@ -928,3 +929,22 @@ kbd { font-family: var(--font-sans); border: 1px solid var(--line-strong); paddi
   .topbar .icon-button, .kbd-trigger, #generate-button { width: 33px; }
   h1 { font-size: 18px; }
 }
+
+.creation-modes { display: flex; gap: 4px; margin: 16px 0; background: var(--surface-inset); border-radius: 10px; padding: 4px; }
+.creation-modes button { flex: 1; padding: 9px 4px; border-radius: 7px; font-size: 13px; color: var(--muted); }
+.creation-modes button[aria-pressed=true] { background: var(--surface-3); color: var(--text); font-weight: 600; }
+#storyboard-form { min-width: 0; }
+#storyboard-form textarea { line-height: 1.5; resize: vertical; }
+#storyboard-hint { margin-top: -9px; }
+#storyboard-preview { width: 100%; max-height: 36vh; border-radius: 10px; background: var(--surface-inset); }
+#storyboard-status { flex: 1; color: var(--muted); font-size: 13px; }
+#storyboard-download { text-decoration: none; }
+
+#script-dialog { width: min(690px, calc(100vw - 30px)); max-height: 92dvh; }
+#script-sections, #script-sections section { display: grid; gap: 14px; min-width: 0; }
+#script-sections section { border-top: 1px solid var(--line); padding-top: 14px; }
+#script-dialog textarea { resize: vertical; line-height: 1.5; }
+#script-sources { overflow-wrap: anywhere; color: var(--text-2); font-size: 13px; }
+#script-sources p { margin: 8px 0; }
+#script-form .form-actions { position: sticky; bottom: 0; justify-content: space-between; padding-block: 12px; background: var(--panel); border-top: 1px solid var(--line); box-shadow: 0 24px var(--panel); }
+#script-form :is(input, textarea) { scroll-margin-bottom: 90px; }

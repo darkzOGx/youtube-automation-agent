@@ -58,6 +58,7 @@ build/
 
 # YouTube specific
 *.mp4
+!assets/demo/storyboard.mp4
 *.mp3
 *.wav
 *.webm
@@ -84,7 +85,10 @@ backup/
 .cache/
 *.cache
 # Generated content outputs
+*.zip
 data/assets/
+data/scene-assets/
+data/production/
 data/audio/
 data/captions/
 data/scripts/

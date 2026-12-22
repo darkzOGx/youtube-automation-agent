@@ -6,12 +6,12 @@ body:
     attributes:
       value: |
         Thanks for the report! Two minutes of detail here usually saves days of back-and-forth.
-        **Before filing:** update to the latest release (`git pull && npm install`) — many "doesn't work" reports were fixed in v2.2.0.
+        Please include your commit or release, Node.js version, and whether `npm run sample` produces a playable MP4. Remove keys, tokens and private channel data from logs.
   - type: textarea
     id: capability-check
     attributes:
-      label: Startup capability check
-      description: Run `npm start` and paste the `🔎 Capability check:` block (the ✓/✗ lines). This tells us exactly which stages are configured.
+      label: Startup capability check or sample error
+      description: Paste the capability summary from startup, or the first error if startup or the sample fails.
       render: text
       placeholder: |
         🔎 Capability check:

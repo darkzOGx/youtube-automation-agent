@@ -2,9 +2,11 @@ node_modules
 .git
 .claude
 .env
-config/credentials.json
-config/tokens.json
-config/workspaces
+.env.*
+config/
+*.pem
+*.key
+*.zip
 data/
 logs/
 temp/

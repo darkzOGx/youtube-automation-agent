@@ -26,8 +26,9 @@ function extractSearchQuery(prompt = '', fallback = 'technology workspace') {
 class StockBRollService {
   constructor(credentials = {}, options = {}) {
     const resolved = credentials?.credentials || credentials || {};
-    this.pexelsApiKey = options.pexelsApiKey || resolved.pexels?.apiKey || process.env.PEXELS_API_KEY || null;
-    this.pixabayApiKey = options.pixabayApiKey || resolved.pixabay?.apiKey || process.env.PIXABAY_API_KEY || null;
+    const env = credentials?.allowEnvFallback === false ? {} : process.env;
+    this.pexelsApiKey = options.pexelsApiKey || resolved.pexels?.apiKey || env.PEXELS_API_KEY || null;
+    this.pixabayApiKey = options.pixabayApiKey || resolved.pixabay?.apiKey || env.PIXABAY_API_KEY || null;
     this.cacheDir = options.cacheDir || path.join(__dirname, '..', 'data', 'stock-cache');
     this.fetchImpl = options.fetchImpl || globalThis.fetch;
     this.logger = options.logger || new Logger('StockBRoll');
