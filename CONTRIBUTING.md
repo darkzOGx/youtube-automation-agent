@@ -1,4 +1,4 @@
-# Contributing
+https://www.youtube.com/@FilmsHunting # Contributing
 
 Thanks for contributing! This project moves fast and PRs are reviewed regularly — a few ground rules keep that possible.
 
