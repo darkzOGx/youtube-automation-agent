@@ -4153,7 +4153,7 @@ class SystemTest {
 
       const toolsRes = await server.handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
       const toolNames = toolsRes.result.tools.map(t => t.name);
-      for (const required of ['get_pipeline_status', 'list_channel_recipes', 'ingest_source_url', 'build_export_pack', 'get_run_receipt', 'list_opportunities']) {
+      for (const required of ['get_pipeline_status', 'list_channel_recipes', 'ingest_source_url', 'build_export_pack', 'get_run_receipt', 'list_opportunities', 'grow_channel']) {
         if (!toolNames.includes(required)) throw new Error(`MCP server missing tool: ${required}`);
       }
 
@@ -4182,6 +4182,14 @@ class SystemTest {
       for (const name of ['list_opportunities', 'check_retention', 'generate_strategy']) {
         await server.callTool(name, {});
       }
+
+      const growth = await server.callTool('grow_channel', {});
+      if (growth.steps.length !== 8 || !growth.playbook.includes('Niche explorer') || !Array.isArray(growth.context.ideaBacklog)) {
+        throw new Error('MCP grow_channel missing playbook or context');
+      }
+      const growthStep = await server.callTool('grow_channel', { step: 'titles' });
+      if (growthStep.steps.length !== 1 || growthStep.steps[0].id !== 'titles') throw new Error('MCP grow_channel step filter broken');
+      await server.callTool('grow_channel', { step: 'nope' }).then(() => { throw new Error('MCP grow_channel accepted invalid step'); }, () => {});
 
       // Verify backwards-compatible shim exists
       const shim = require('./agents/content-strategy-agent-mcp');

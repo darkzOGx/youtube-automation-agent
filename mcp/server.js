@@ -10,6 +10,7 @@ const { ExportPackService } = require('../utils/export-pack-service');
 const { RunReceiptService } = require('../utils/run-receipt-service');
 const { OpportunityRadarService } = require('../utils/opportunity-radar-service');
 const { ShortsRepurposingService } = require('../utils/shorts-repurposing-service');
+const { ChannelGrowthService, stepIds } = require('../utils/channel-growth-service');
 
 const PROTOCOL_VERSION = '2024-11-05';
 
@@ -129,6 +130,16 @@ const MCP_TOOLS = [
     }
   },
   {
+    name: 'grow_channel',
+    description: 'Growth playbook for the whole channel loop (niche, branding, 90-day plan, script, titles, SEO, Shorts, analytics), with the channel\u2019s own profile, retention, opportunities and idea backlog. Returns instructions; the client writes the answers. Never publishes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        step: { type: 'string', enum: stepIds(), description: 'Optional: return only this step\u2019s instructions' }
+      }
+    }
+  },
+  {
     name: 'get_content_calendar',
     description: 'Get upcoming scheduled releases and queued editorial ideas.',
     inputSchema: {
@@ -180,6 +191,7 @@ class YouTubeAutomationMCPServer {
     this.receipts = new RunReceiptService(this.db);
     this.radar = new OpportunityRadarService(this.db, this.credentials);
     this.shorts = new ShortsRepurposingService(this.db, null);
+    this.growth = new ChannelGrowthService(this.db);
     this.initialized = true;
   }
 
@@ -258,6 +270,8 @@ class YouTubeAutomationMCPServer {
           note: 'Review and queue in the dashboard or call create_content_idea to add to the backlog.'
         };
       }
+      case 'grow_channel':
+        return this.growth.buildBrief({ step: args.step });
       case 'get_content_calendar': {
         const days = Math.min(90, Math.max(1, Math.trunc(Number(args.days)) || 14));
         const [schedule, ideas] = await Promise.all([
