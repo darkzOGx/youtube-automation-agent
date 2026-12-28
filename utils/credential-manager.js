@@ -3,6 +3,7 @@ const path = require('path');
 const { google } = require('googleapis');
 const inquirer = require('inquirer');
 const chalk = require('chalk');
+const { isConfigured, resolveAIKeys } = require('./env');
 const { Logger } = require('./logger');
 
 class CredentialManager {
@@ -134,15 +135,24 @@ class CredentialManager {
     console.log(chalk.green('✅ YouTube authentication completed!'));
   }
 
+  hasYouTubeApp() {
+    const youtube = this.credentials.youtube;
+    return isConfigured(youtube?.client_id) && isConfigured(youtube?.client_secret);
+  }
+
+  isYouTubeConfigured() {
+    return this.hasYouTubeApp() && Boolean(this.tokens.youtube);
+  }
+
   getYouTubeAuth() {
-    if (!this.credentials.youtube || !this.tokens.youtube) {
+    if (!this.isYouTubeConfigured()) {
       throw new Error('YouTube credentials not configured');
     }
 
     const oauth2Client = new google.auth.OAuth2(
       this.credentials.youtube.client_id,
       this.credentials.youtube.client_secret,
-      this.credentials.youtube.redirect_uris[0]
+      this.credentials.youtube.redirect_uris?.[0]
     );
 
     oauth2Client.setCredentials(this.tokens.youtube);
@@ -369,6 +379,43 @@ class CredentialManager {
     console.log(chalk.green('✅ Content configuration saved successfully!'));
   }
 
+  getAIKeys() {
+    return resolveAIKeys(this.credentials);
+  }
+
+  // What is not set up yet, what that switches off, and how to fix it
+  getMissingCredentials() {
+    const missing = [];
+    const keys = this.getAIKeys();
+
+    if (!this.hasYouTubeApp()) {
+      missing.push({
+        name: 'YouTube API client',
+        effect: 'videos cannot be published and trends are not read',
+        fix: 'add youtube.client_id and youtube.client_secret to config/credentials.json, or run: npm run credentials:setup'
+      });
+    } else if (!this.tokens.youtube) {
+      missing.push({
+        name: 'YouTube sign-in',
+        effect: 'videos cannot be published and trends are not read',
+        fix: 'sign in with: node modern-auth.js'
+      });
+    }
+
+    if (!keys.openai) {
+      const hasNarration = keys.elevenLabs && keys.elevenLabsVoiceId;
+      missing.push({
+        name: 'OPENAI_API_KEY',
+        effect: hasNarration
+          ? 'images are placeholders'
+          : 'images and narration are placeholders, so no real video is made',
+        fix: 'set OPENAI_API_KEY in .env'
+      });
+    }
+
+    return missing;
+  }
+
   // Validation methods
   async validateAll() {
     try {
@@ -378,27 +425,15 @@ class CredentialManager {
       // Files might not exist yet
     }
 
-    const requiredCredentials = ['youtube', 'openai'];
-    const missing = [];
+    const missing = this.getMissingCredentials();
 
-    for (const service of requiredCredentials) {
-      if (!this.credentials[service]) {
-        missing.push(service);
-      }
+    for (const { name, effect, fix } of missing) {
+      console.log(chalk.yellow(`\n⚠️  Missing: ${name}`));
+      console.log(chalk.yellow(`   Effect: ${effect}`));
+      console.log(chalk.yellow(`   Fix: ${fix}`));
     }
 
-    if (missing.length > 0) {
-      console.log(chalk.yellow(`\n⚠️  Missing credentials for: ${missing.join(', ')}`));
-      return false;
-    }
-
-    // Validate YouTube tokens
-    if (!this.tokens.youtube) {
-      console.log(chalk.yellow('\n⚠️  YouTube authentication required'));
-      return false;
-    }
-
-    return true;
+    return missing.length === 0;
   }
 
   async testConnections() {

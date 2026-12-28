@@ -212,37 +212,41 @@ class ProductionManagementAgent {
       const script = thumbnail.script || { title: 'Ethereal Dreamscript Video' };
       const aiThumbnail = await this.aiVideoGenerator.generateThumbnail(script, 'ethereal');
       
-      return {
-        path: aiThumbnail.path,
-        originalPath: thumbnail.path,
-        dimensions: aiThumbnail.dimensions,
-        fileSize: aiThumbnail.fileSize,
-        generatedWith: 'AI'
-      };
-    } catch (error) {
-      this.logger.error('AI thumbnail generation failed:', error);
-      
-      // Fallback to original processing
-      const productionThumbnailPath = path.join(
-        __dirname, '..', 'data', 'assets', 
-        `thumbnail_${Date.now()}.jpg`
-      );
-      
-      if (thumbnail.path && await fs.access(thumbnail.path).then(() => true).catch(() => false)) {
-        const originalBuffer = await fs.readFile(thumbnail.path);
-        await fs.writeFile(productionThumbnailPath, originalBuffer);
-      } else {
-        // Create placeholder
-        await fs.writeFile(productionThumbnailPath + '.placeholder', 'Thumbnail placeholder');
+      if (!aiThumbnail.simulated) {
+        return {
+          path: aiThumbnail.path,
+          originalPath: thumbnail.path,
+          dimensions: aiThumbnail.dimensions,
+          fileSize: aiThumbnail.fileSize,
+          generatedWith: 'AI'
+        };
       }
       
-      return {
-        path: productionThumbnailPath,
-        originalPath: thumbnail.path,
-        dimensions: thumbnail.dimensions || { width: 1792, height: 1024 },
-        fileSize: thumbnail.fileSize || 0
-      };
+      this.logger.warn('No AI thumbnail available, using the designed thumbnail instead');
+    } catch (error) {
+      this.logger.error('AI thumbnail generation failed:', error);
     }
+    
+    // Fallback to the thumbnail made by the designer agent
+    const productionThumbnailPath = path.join(
+      __dirname, '..', 'data', 'assets', 
+      `thumbnail_${Date.now()}.jpg`
+    );
+    
+    if (thumbnail.path && await fs.access(thumbnail.path).then(() => true).catch(() => false)) {
+      const originalBuffer = await fs.readFile(thumbnail.path);
+      await fs.writeFile(productionThumbnailPath, originalBuffer);
+    } else {
+      // Create placeholder
+      await fs.writeFile(productionThumbnailPath + '.placeholder', 'Thumbnail placeholder');
+    }
+    
+    return {
+      path: productionThumbnailPath,
+      originalPath: thumbnail.path,
+      dimensions: thumbnail.dimensions || { width: 1792, height: 1024 },
+      fileSize: thumbnail.fileSize || 0
+    };
   }
 
   calculatePublishTime(strategy) {
@@ -414,7 +418,13 @@ class ProductionManagementAgent {
       const ttsText = await fs.readFile(productionData.assets.script.ttsPath, 'utf8');
       
       // Generate audio using AI TTS
-      await this.aiVideoGenerator.generateTTSAudio(ttsText, audioPath);
+      const resultPath = await this.aiVideoGenerator.generateTTSAudio(ttsText, audioPath);
+      
+      // Without a voice service the generator writes a placeholder file instead of audio
+      if (resultPath !== audioPath) {
+        this.logger.warn('No narration was generated: OPENAI_API_KEY is not set');
+        return await this.simulateAudioGeneration(productionData);
+      }
       
       productionData.assets.audio = {
         path: audioPath,
@@ -558,16 +568,26 @@ class ProductionManagementAgent {
   async assembleVideo(productionData) {
     this.logger.info('Assembling final AI-generated video...');
     
+    if (productionData.assets.audio.simulated) {
+      this.logger.warn('No video was rendered because there is no narration; saved a placeholder');
+      return await this.simulateVideoAssembly(productionData);
+    }
+    
     try {
       const finalVideoPath = path.join(__dirname, '..', 'data', 'videos', `${productionData.id}_final.mp4`);
       
       // Use AI Video Generator to create the final video
-      await this.aiVideoGenerator.generateVideo(
+      const resultPath = await this.aiVideoGenerator.generateVideo(
         productionData.script,
         productionData.assets.video.visualAssets || [],
         productionData.assets.audio.path,
         finalVideoPath
       );
+      
+      // The generator logs why rendering failed and returns a placeholder path
+      if (resultPath !== finalVideoPath) {
+        return await this.simulateVideoAssembly(productionData);
+      }
       
       // Get file stats
       const stats = await fs.stat(finalVideoPath);

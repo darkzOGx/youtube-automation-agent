@@ -18,6 +18,7 @@
     "workflow:daily": "node workflows/daily-content-pipeline.js",
     "workflow:weekly": "node workflows/weekly-strategy-review.js",
     "db:init": "node database/init.js",
+    "test:offline": "node --test test/offline-pipeline.test.js",
     "credentials:setup": "node utils/credential-manager.js setup"
   },
   "dependencies": {
@@ -38,6 +39,7 @@
     "openai": "^4.20.0",
     "playwright": "^1.54.2",
     "replicate": "^1.0.1",
+    "sharp": "^0.33.5",
     "sqlite3": "^5.1.6",
     "winston": "^3.11.0"
   },

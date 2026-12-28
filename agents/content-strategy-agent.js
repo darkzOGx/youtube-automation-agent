@@ -46,6 +46,11 @@ class ContentStrategyAgent {
   }
 
   async fetchYouTubeTrends() {
+    if (!this.credentials.isYouTubeConfigured()) {
+      this.logger.warn('YouTube is not connected, skipping trending topics');
+      return [];
+    }
+
     // Use YouTube API to fetch trending videos
     const youtube = this.credentials.getYouTubeClient();
     
@@ -71,6 +76,8 @@ class ContentStrategyAgent {
   }
 
   async analyzeCompetitors() {
+    if (!this.credentials.isYouTubeConfigured()) return [];
+
     const competitorChannels = (process.env.COMPETITOR_CHANNELS || '').split(',');
     const competitorData = [];
 

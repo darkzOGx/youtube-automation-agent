@@ -6,6 +6,7 @@ const fs = require('fs').promises;
 const path = require('path');
 const axios = require('axios');
 const FormData = require('form-data');
+const { resolveAIKeys } = require('./env');
 const { Logger } = require('./logger');
 
 const execAsync = promisify(exec);
@@ -15,8 +16,9 @@ class AIVideoGenerator {
     this.logger = new Logger('AIVideoGenerator');
     
     // Initialize AI services with graceful fallback
-    const openaiKey = credentials.openai?.apiKey || process.env.OPENAI_API_KEY;
-    const replicateKey = credentials.replicate?.apiKey || process.env.REPLICATE_API_KEY;
+    const keys = resolveAIKeys(credentials.credentials);
+    const openaiKey = keys.openai;
+    const replicateKey = keys.replicate;
     
     if (openaiKey) {
       this.openai = new OpenAI({ apiKey: openaiKey });
@@ -33,8 +35,8 @@ class AIVideoGenerator {
     }
     
     // ElevenLabs configuration
-    this.elevenLabsApiKey = credentials.elevenLabs?.apiKey || process.env.ELEVENLABS_API_KEY;
-    this.elevenLabsVoiceId = credentials.elevenLabs?.voiceId || process.env.ELEVENLABS_VOICE_ID;
+    this.elevenLabsApiKey = keys.elevenLabs;
+    this.elevenLabsVoiceId = keys.elevenLabsVoiceId;
     
     // Azure Speech configuration
     this.azureSpeechKey = credentials.azure?.speechKey || process.env.AZURE_SPEECH_KEY;

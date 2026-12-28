@@ -123,9 +123,14 @@ class DailyAutomation {
       });
       this.logger.info(`Production completed: ${productionData.id}`);
 
-      // Schedule for publishing
-      await this.agents.publishing.scheduleContent(productionData);
-      this.logger.info('Content scheduled for publishing');
+      // Schedule for publishing. Placeholder videos must never reach the channel.
+      const simulated = Boolean(productionData.assets.finalVideo.simulated);
+      if (simulated) {
+        this.logger.warn('Not scheduled: only a placeholder video was made. See the warnings above.');
+      } else {
+        await this.agents.publishing.scheduleContent(productionData);
+        this.logger.info('Content scheduled for publishing');
+      }
 
       timer.end();
       this.logger.success('Daily content generation completed successfully');
@@ -134,7 +139,8 @@ class DailyAutomation {
       await this.logAutomationEvent('daily_content_generation', 'success', {
         contentId: productionData.id,
         topic: strategy.topic,
-        scheduledFor: productionData.scheduledPublishTime
+        simulated,
+        scheduledFor: simulated ? null : productionData.scheduledPublishTime
       });
 
     } catch (error) {
@@ -460,7 +466,7 @@ class DailyAutomation {
 
   async logAutomationEvent(eventType, status, data = {}) {
     await this.db.executeQuery(
-      'INSERT INTO automation_events (event_type, status, data, created_at) VALUES (?, ?, ?, datetime("now"))',
+      'INSERT INTO automation_events (event_type, status, data, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)',
       [eventType, status, JSON.stringify(data)]
     );
   }

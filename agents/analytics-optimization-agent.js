@@ -19,6 +19,11 @@ class AnalyticsOptimizationAgent {
   }
 
   async setupAnalyticsAPI() {
+    if (!this.credentials.isYouTubeConfigured()) {
+      this.logger.warn('YouTube is not connected, analytics collection is off');
+      return;
+    }
+
     try {
       const auth = this.credentials.getYouTubeAuth();
       this.youtubeAnalytics = google.youtubeAnalytics({ version: 'v2', auth });

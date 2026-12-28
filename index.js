@@ -1,3 +1,4 @@
+require('./utils/env');
 const express = require('express');
 const path = require('path');
 const { Logger } = require('./utils/logger');
@@ -39,9 +40,7 @@ class YouTubeAutomationAgent {
       const credentialsValid = await this.credentials.validateAll();
       
       if (!credentialsValid) {
-        console.log(chalk.yellow('\n⚠️  Some credentials are missing or invalid.'));
-        console.log(chalk.yellow('Run: npm run credentials:setup'));
-        return false;
+        console.log(chalk.yellow('\n⚠️  Starting in limited mode until the items above are set up.\n'));
       }
       
       // Initialize agents
@@ -99,6 +98,8 @@ class YouTubeAutomationAgent {
         status: 'healthy',
         initialized: this.isInitialized,
         agents: Object.keys(this.agents),
+        missingCredentials: this.credentials.getMissingCredentials(),
+        uptime: process.uptime(),
         timestamp: new Date().toISOString()
       });
     });
@@ -174,13 +175,15 @@ class YouTubeAutomationAgent {
     });
     this.logger.info('Production processing complete');
     
-    // Step 6: Save to database
-    const contentId = await this.db.saveProductionData(productionData);
+    // processContent has already saved the production record
+    const contentId = productionData.id;
+    const simulated = Boolean(productionData.assets.finalVideo.simulated);
     this.logger.info(`Content saved with ID: ${contentId}`);
     
     return {
       contentId,
       title: script.title,
+      simulated,
       scheduledFor: productionData.scheduledPublishTime
     };
   }

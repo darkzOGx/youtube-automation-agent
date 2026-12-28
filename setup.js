@@ -94,6 +94,16 @@ class YouTubeAutomationSetup {
   async createEnvironmentFile() {
     console.log(chalk.cyan('\n🔧 Creating environment configuration...'));
     
+    // Keep an existing .env: it may hold the user's API keys
+    const envPath = path.join(__dirname, '.env');
+    try {
+      await fs.access(envPath);
+      console.log(chalk.green('✅ Keeping your existing .env file'));
+      return;
+    } catch (error) {
+      // No .env yet, create one
+    }
+    
     const envContent = `# YouTube Automation Agent Environment Configuration
 # Generated on ${new Date().toISOString()}
 
@@ -154,7 +164,7 @@ SAVE_SCREENSHOTS=false
 SCREENSHOT_PATH=./debug/screenshots
 `;
 
-    await fs.writeFile(path.join(__dirname, '.env'), envContent);
+    await fs.writeFile(envPath, envContent);
     console.log(chalk.green('✅ Environment file created'));
   }
 

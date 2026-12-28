@@ -285,8 +285,11 @@
             overview.innerHTML = `
                 <p><strong>Status:</strong> ${data.initialized ? 'Initialized' : 'Initializing'}</p>
                 <p><strong>Agents Active:</strong> ${data.agents ? data.agents.length : 0}/7</p>
-                <p><strong>Uptime:</strong> ${formatUptime(process?.uptime?.() || 0)}</p>
+                <p><strong>Uptime:</strong> ${formatUptime(data.uptime || 0)}</p>
                 <p><strong>Last Updated:</strong> ${new Date().toLocaleTimeString()}</p>
+                ${(data.missingCredentials || []).map(item =>
+                    `<p>⚠️ <strong>Missing ${item.name}:</strong> ${item.effect}. To fix, ${item.fix}.</p>`
+                ).join('')}
             `;
             
             const agentStatus = document.getElementById('agent-status');
@@ -381,7 +384,13 @@
                         body: JSON.stringify({ topic: null, style: 'story' })
                     });
                     const result = await response.json();
-                    alert(`Content generation started! Title: ${result.result?.title || 'New Content'}`);
+                    if (!result.success) {
+                        alert(`Content generation failed: ${result.error}`);
+                    } else if (result.result.simulated) {
+                        alert(`Only a placeholder was made for "${result.result.title}". Check the missing keys on this page and the server log.`);
+                    } else {
+                        alert(`Content generated! Title: ${result.result.title}`);
+                    }
                     refreshDashboard();
                 } catch (error) {
                     alert('Content generation failed. Please try again.');

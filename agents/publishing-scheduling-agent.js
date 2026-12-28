@@ -20,6 +20,11 @@ class PublishingSchedulingAgent {
   }
 
   async setupYouTubeAPI() {
+    if (!this.credentials.isYouTubeConfigured()) {
+      this.logger.warn('YouTube is not connected, publishing is off');
+      return;
+    }
+
     try {
       const auth = this.credentials.getYouTubeAuth();
       this.youtube = google.youtube({ version: 'v3', auth });
@@ -76,6 +81,10 @@ class PublishingSchedulingAgent {
     try {
       this.logger.info(`Publishing content: ${contentId}`);
       
+      if (!this.youtube) {
+        throw new Error('YouTube is not connected. Run: npm run credentials:setup');
+      }
+      
       const scheduleEntry = this.publishQueue.find(entry => 
         entry.productionId === contentId || entry.id === contentId
       );
@@ -108,6 +117,10 @@ class PublishingSchedulingAgent {
 
   async uploadToYouTube(scheduleEntry) {
     const { metadata } = scheduleEntry;
+    
+    if (metadata.video?.simulated) {
+      throw new Error('This content only has a placeholder video, so it cannot be published');
+    }
     
     // Prepare video metadata
     const videoMetadata = {
@@ -204,6 +217,12 @@ class PublishingSchedulingAgent {
   }
 
   async processPublishQueue() {
+    // Leave entries scheduled so they go out once YouTube is connected
+    if (!this.youtube) {
+      this.logger.warn('YouTube is not connected, publish queue left as it is');
+      return 0;
+    }
+    
     this.logger.info('Processing publish queue...');
     
     const now = new Date();

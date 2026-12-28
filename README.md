@@ -123,6 +123,11 @@ This system runs 24/7 to:
    npm start
    ```
 
+   The app starts even if keys are missing. It lists what is missing, what that
+   switches off and how to fix it, both in the console and on the dashboard. Until an
+   OpenAI key is set, generation only makes placeholder files, and those are never
+   scheduled or published.
+
 4. **Access the dashboard**
    Open http://localhost:3456 in your browser
 

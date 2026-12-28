@@ -177,6 +177,15 @@ class Database {
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
       )`,
       
+      // Scheduler run history
+      `CREATE TABLE IF NOT EXISTS automation_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_type TEXT NOT NULL,
+        status TEXT NOT NULL,
+        data TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`,
+      
       // System Settings
       `CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
